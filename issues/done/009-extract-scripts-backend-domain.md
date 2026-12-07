@@ -12,10 +12,10 @@ See `issues/prd.md` (Phase 3 — Backend Deep-Module Extraction) and `docs/expec
 
 ## Acceptance criteria
 
-- [ ] `src-tauri/src/commands/scripts.rs` owns `get_scripts`, `create_script`, `update_script`, `delete_script`, `execute_script`, `run_temp_script`, `append_capped`, script validation helpers, and their inline unit tests
-- [ ] `commands/mod.rs` re-exports all extracted commands with unchanged IPC signatures and JSON contracts
-- [ ] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(009)` in the code wherever it lives in code
+- [x] `src-tauri/src/commands/scripts.rs` owns `get_scripts`, `create_script`, `update_script`, `delete_script`, `execute_script`, `run_temp_script`, `append_capped`, script validation helpers, and their inline unit tests
+- [x] `commands/mod.rs` re-exports all extracted commands with unchanged IPC signatures and JSON contracts
+- [x] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(009)` in the code wherever it lives in code
 
 ## Compromises allowed
 
