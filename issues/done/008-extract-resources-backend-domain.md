@@ -12,10 +12,10 @@ See `issues/prd.md` (Phase 3 — Backend Deep-Module Extraction) and `docs/expec
 
 ## Acceptance criteria
 
-- [ ] `src-tauri/src/commands/resources.rs` owns `get_resources`, `create_resource`, `update_resource`, `delete_resource`, `launch_resource`, `suggest_resources`, `find_resource_by_target`, path normalization/validation helpers, and their inline unit tests
-- [ ] `commands/mod.rs` re-exports all extracted commands with unchanged IPC signatures and JSON contracts
-- [ ] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(008)` in the code wherever it lives in code
+- [x] `src-tauri/src/commands/resources.rs` owns `get_resources`, `create_resource`, `update_resource`, `delete_resource`, `launch_resource`, `suggest_resources`, `find_resource_by_target`, path normalization/validation helpers, and their inline unit tests
+- [x] `commands/mod.rs` re-exports all extracted commands with unchanged IPC signatures and JSON contracts
+- [x] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(008)` in the code wherever it lives in code
 
 ## Compromises allowed
 
