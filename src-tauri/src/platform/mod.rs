@@ -56,6 +56,18 @@ pub const ALL_SCRIPT_TYPES: &[&str] = &[
 /// Windows install unchanged.
 pub const ALL_PREFERRED_APPS: &[&str] = &["default", "safari", "chrome", "edge", "firefox"];
 
+/// Resolves a stored `preferred_app` to the browser this platform should
+/// actually launch. Any app unavailable on the current OS (for example,
+/// Safari on Windows) falls back to `"default"` while leaving the stored
+/// preference untouched.
+pub fn effective_browser(preferred_app: &str) -> &str {
+    if preferred_app != "default" && !PREFERRED_APPS.contains(&preferred_app) {
+        "default"
+    } else {
+        preferred_app
+    }
+}
+
 /// True when this build can actually execute `script_type`.
 pub fn can_run_script(script_type: &str) -> bool {
     RUNNABLE_SCRIPT_TYPES.contains(&script_type)

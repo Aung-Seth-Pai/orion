@@ -12,14 +12,6 @@
     "dialog:default",
     "clipboard-manager:allow-write-text",
     "notification:default",
-    "updater:default",
-    {
-      "identifier": "fs:allow-write-text-file",
-      "allow": [
-        {
-          "path": "**"
-        }
-      ]
-    }
+    "updater:default"
   ]
 }

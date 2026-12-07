@@ -20,3 +20,7 @@ src-tauri/gen/schemas
 !.vscode/extensions.json
 .idea
 .DS_Store
+
+# Ralph loop per-run debris
+ralph/logs/
+ralph/.context.md

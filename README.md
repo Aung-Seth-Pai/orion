@@ -35,37 +35,34 @@ Requires macOS 11 or later. Intel Macs are not currently built for.
 
 1. Go to the [Releases](../../releases) page.
 2. Download the latest `Orion_aarch64.dmg`.
-3. Open it and drag **Orion** to your Applications folder. Do this before the
-   next step — clearing the quarantine flag on the copy still inside the
-   mounted disk image does not carry over to the one you install.
-4. **The first launch is blocked.** You will see *"Apple could not verify
-   'Orion' is free of malware"*, offering only **Move to Trash** or **Cancel**.
-   Click **Cancel** — the download is fine; macOS blocks any app that has not
-   been notarized. Then allow it once, either way:
+3. Open it and drag **Orion** to your Applications folder. If a copy is
+   already there, choose **Replace** rather than **Keep Both** — two copies
+   means the one you allow in the next step may not be the one that opens.
+4. **Try to open Orion. The first launch is blocked.** You will see *"Apple
+   could not verify 'Orion' is free of malware"*, offering only **Move to
+   Trash** or **Cancel**. Click **Cancel** — the download is fine; macOS
+   blocks any app that has not been notarized by Apple.
+5. **Allow it once.** Go straight to **System Settings → Privacy & Security**
+   and scroll to the **Security** section. A line reading *"Orion was blocked
+   to protect your Mac"* appears there with an **Open Anyway** button. Click
+   it, authenticate, then confirm **Open**.
 
-   **In Terminal:**
+   That line only appears for a few minutes after a blocked launch, so if it
+   is not there, try opening Orion again and come straight back.
 
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/Orion.app
-   ```
+   > **Why this rather than `xattr`?** Clearing the quarantine attribute from
+   > Terminal often is not enough on current macOS — **Open Anyway** records
+   > an explicit approval for the app, which is what Gatekeeper actually
+   > checks. On macOS 14 and earlier you could also right-click the app and
+   > choose **Open**; Apple removed that in macOS 15 (Sequoia).
 
-   Then open Orion normally.
+6. Look for the Orion icon in your menu bar to open the dashboard.
 
-   **Or without Terminal:** open **System Settings → Privacy & Security** and
-   scroll to the **Security** section. A line reading *"Orion was blocked to
-   protect your Mac"* appears there with an **Open Anyway** button. Click it,
-   authenticate, and confirm **Open**. That line only shows for a few minutes
-   after a blocked launch, so if it is missing, try opening Orion again first.
+You only do this once per installed copy. Subsequent launches are normal.
 
-   Either way, you only do this once. Subsequent launches are normal.
-
-   > On macOS 14 and earlier you could instead right-click the app and choose
-   > **Open**. Apple removed that shortcut in macOS 15 (Sequoia); on current
-   > versions, use one of the two methods above.
-5. Look for the Orion icon in your menu bar to open the dashboard.
-
-**Updating on macOS** is manual: download the new `.dmg` and replace the app.
-The in-app updater serves Windows only.
+**Updating on macOS** is manual: download the new `.dmg` and replace the app,
+then repeat step 5 — the approval applies to the copy you allowed, not to Orion
+in general. The in-app updater serves Windows only.
 
 ## 🔀 Scripts across platforms
 
