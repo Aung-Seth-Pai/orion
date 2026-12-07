@@ -12,10 +12,10 @@ See `issues/prd.md` (Phase 4 — Settings UI Deep-Module Extraction, Interim Sta
 
 ## Acceptance criteria
 
-- [ ] Shared controls (`DebouncedPathInput`, `Toggle`) live in a small shared module under `src/components/settings/` without changing debounced save / Enter / unmount flush behavior
-- [ ] `GeneralSettingsTab` and `AiSearchSettingsTab` are self-contained components managing their own tab state and IPC calls, each cleanly under the `N3` maintainability guideline
-- [ ] All `SettingsView` characterization tests from `003` (`E5`), existing frontend unit/contrast/no-raw-colours tests, and `npm run build` pass unmodified
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(012)` in the code wherever it lives in code
+- [x] Shared controls (`DebouncedPathInput`, `Toggle`) live in a small shared module under `src/components/settings/` without changing debounced save / Enter / unmount flush behavior
+- [x] `GeneralSettingsTab` and `AiSearchSettingsTab` are self-contained components managing their own tab state and IPC calls, each cleanly under the `N3` maintainability guideline
+- [x] All `SettingsView` characterization tests from `003` (`E5`), existing frontend unit/contrast/no-raw-colours tests, and `npm run build` pass unmodified
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(012)` in the code wherever it lives in code
 
 ## Compromises allowed
 
