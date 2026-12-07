@@ -12,11 +12,11 @@ See `issues/prd.md` (Phase 3 — Backend Deep-Module Extraction, Interim States)
 
 ## Acceptance criteria
 
-- [ ] `src-tauri/src/commands.rs` is converted to `src-tauri/src/commands/mod.rs` with zero changes required to any IPC command name, parameter shape, or JSON output
-- [ ] `src-tauri/src/commands/workspaces.rs` owns workspaces CRUD (`get_workspaces`, `create_workspace`, `update_workspace`, `delete_workspace`), tasks CRUD (`get_tasks`, `create_task`, `update_task_status`, `delete_task`), env vars CRUD (`get_env_vars`, `set_env_var`, `delete_env_var`), manual reordering (`apply_manual_order`, `reorder_workspaces`, `reorder_resources`, `reorder_scripts`), and their inline unit tests
-- [ ] `commands/mod.rs` re-exports all moved commands cleanly so `lib.rs` compiles without changing `invoke_handler!`
-- [ ] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(007)` in the code wherever it lives in code
+- [x] `src-tauri/src/commands.rs` is converted to `src-tauri/src/commands/mod.rs` with zero changes required to any IPC command name, parameter shape, or JSON output
+- [x] `src-tauri/src/commands/workspaces.rs` owns workspaces CRUD (`get_workspaces`, `create_workspace`, `update_workspace`, `delete_workspace`), tasks CRUD (`get_tasks`, `create_task`, `update_task_status`, `delete_task`), env vars CRUD (`get_env_vars`, `set_env_var`, `delete_env_var`), manual reordering (`apply_manual_order`, `reorder_workspaces`, `reorder_resources`, `reorder_scripts`), and their inline unit tests
+- [x] `commands/mod.rs` re-exports all moved commands cleanly so `lib.rs` compiles without changing `invoke_handler!`
+- [x] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(007)` in the code wherever it lives in code
 
 ## Compromises allowed
 
