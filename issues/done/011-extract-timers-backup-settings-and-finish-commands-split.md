@@ -15,11 +15,11 @@ See `issues/prd.md` (Phase 3 — Backend Deep-Module Extraction, Interim States)
 
 ## Acceptance criteria
 
-- [ ] `src-tauri/src/commands/timers.rs` owns `log_timer_session`, `get_workspace_time`, `get_all_workspace_times`, `reset_workspace_time`, `notify_timer_complete`, notification icon lookup, and their inline unit tests
-- [ ] `src-tauri/src/commands/backup.rs` owns `export_all_data` (and any Rust backup-save command added in `005`), `inspect_backup`, `import_data`, `unseal_backup`, orphan pruning, import summary, `get_settings`, `update_setting`, `set_spotlight_shortcut`, `stored_spotlight_shortcut`, `toggle_autostart`, and their inline unit tests
-- [ ] `src-tauri/src/commands/mod.rs` contains no remaining legacy domain handlers (only shared helpers, `get_platform_info`, `open_log_folder`, and `pub use` re-exports), and every domain module aligns with `N3`
-- [ ] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(011)` in the code wherever it lives in code
+- [x] `src-tauri/src/commands/timers.rs` owns `log_timer_session`, `get_workspace_time`, `get_all_workspace_times`, `reset_workspace_time`, `notify_timer_complete`, notification icon lookup, and their inline unit tests
+- [x] `src-tauri/src/commands/backup.rs` owns `export_all_data` (and any Rust backup-save command added in `005`), `inspect_backup`, `import_data`, `unseal_backup`, orphan pruning, import summary, `get_settings`, `update_setting`, `set_spotlight_shortcut`, `stored_spotlight_shortcut`, `toggle_autostart`, and their inline unit tests
+- [x] `src-tauri/src/commands/mod.rs` contains no remaining legacy domain handlers (only shared helpers, `get_platform_info`, `open_log_folder`, and `pub use` re-exports), and every domain module aligns with `N3`
+- [x] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(011)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -29,7 +29,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [module] Dual-resident `commands/mod.rs` holding both re-exports and unmoved legacy commands → thin facade delegating to six deep domain modules (from `issues/007-extract-commands-facade-and-workspaces-domain.md`)
+- [x] [module] Dual-resident `commands/mod.rs` holding both re-exports and unmoved legacy commands → thin facade delegating to six deep domain modules (from `issues/007-extract-commands-facade-and-workspaces-domain.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 
