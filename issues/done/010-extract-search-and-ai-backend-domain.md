@@ -12,10 +12,10 @@ See `issues/prd.md` (Phase 3 — Backend Deep-Module Extraction) and `docs/expec
 
 ## Acceptance criteria
 
-- [ ] `src-tauri/src/commands/search.rs` owns `search_all`, `reindex_all`, `remove_ai_model`, `get_ai_status`, scoped query parsing, KNN vector search/hydration, background indexing helpers (`spawn_index_item`, `delete_vectors`, `clear_vector_index`), and their inline unit tests
-- [ ] `commands/mod.rs` re-exports all extracted commands and exposes internal indexing helpers cleanly to sibling command modules (`workspaces`, `resources`, `scripts`, `backup`)
-- [ ] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(010)` in the code wherever it lives in code
+- [x] `src-tauri/src/commands/search.rs` owns `search_all`, `reindex_all`, `remove_ai_model`, `get_ai_status`, scoped query parsing, KNN vector search/hydration, background indexing helpers (`spawn_index_item`, `delete_vectors`, `clear_vector_index`), and their inline unit tests
+- [x] `commands/mod.rs` re-exports all extracted commands and exposes internal indexing helpers cleanly to sibling command modules (`workspaces`, `resources`, `scripts`, `backup`)
+- [x] All characterization tests (`001`, `002`) pass unmodified, and `cargo test --lib` + `cargo clippy --lib --all-targets -- -D warnings` pass cleanly on Windows and macOS
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(010)` in the code wherever it lives in code
 
 ## Compromises allowed
 
