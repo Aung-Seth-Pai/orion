@@ -12,10 +12,10 @@ See `issues/prd.md` (Phase 1 — Characterization Safety Net, Testing Decisions)
 
 ## Acceptance criteria
 
-- [ ] `src/components/__tests__/App.timer.characterization.test.tsx` pins `E6`: per-workspace stopwatch and Pomodoro timers ticking accurately under fake timers while switching workspaces, stopping and logging session durations, and Pomodoro completion logging the session, triggering the beep/alert notification, and showing the completion toast
-- [ ] The test file pins only `preserve` behaviors, runs deterministically in milliseconds, and passes on today's unmodified code
-- [ ] `npm test` and `npm run build` pass cleanly with zero TypeScript errors
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(015)` in the code wherever it lives in code
+- [x] `src/components/__tests__/App.timer.characterization.test.tsx` pins `E6`: per-workspace stopwatch and Pomodoro timers ticking accurately under fake timers while switching workspaces, stopping and logging session durations, and Pomodoro completion logging the session, triggering the beep/alert notification, and showing the completion toast
+- [x] The test file pins only `preserve` behaviors, runs deterministically in milliseconds, and passes on today's unmodified code
+- [x] `npm test` and `npm run build` pass cleanly with zero TypeScript errors
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(015)` in the code wherever it lives in code
 
 ## Compromises allowed
 
