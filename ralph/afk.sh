@@ -89,7 +89,7 @@ extra_args=()
 [ -n "${RALPH_MODEL:-}" ] && extra_args+=(--model "$RALPH_MODEL")
 [ -n "${RALPH_EFFORT:-}" ] && extra_args+=(--effort "$RALPH_EFFORT")
 
-# Reads agy's stream-json output: logs every event, and prints assistant text live.
+# Reads agy's stream-json output: logs every event, and prints assistant text & tool activity live.
 STREAM_PY='
 import json, sys
 try:
@@ -108,8 +108,32 @@ with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as log:
             event = json.loads(line)
         except ValueError:
             continue
-        etype = event.get("type")
-        if etype == "message" and event.get("role") == "assistant":
+        ev = event.get("event") or event.get("type")
+        if ev == "step_update":
+            su = event.get("step_update") or {}
+            stype = su.get("step_type")
+            if stype == "agent_response":
+                delta = su.get("text_delta")
+                if isinstance(delta, str) and delta:
+                    sys.stdout.write(delta)
+                    in_delta = True
+                    sys.stdout.flush()
+                if su.get("state") == "DONE" and in_delta:
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    in_delta = False
+            elif stype == "tool" and su.get("state") == "ACTIVE":
+                if in_delta:
+                    sys.stdout.write("\n")
+                    in_delta = False
+                tname = su.get("tool_name") or (su.get("tool_info") or {}).get("name") or "tool"
+                params = (su.get("tool_info") or {}).get("parameters") or {}
+                hint = params.get("CommandLine") or params.get("Path") or params.get("TargetFile") or ""
+                if isinstance(hint, str) and len(hint) > 80:
+                    hint = hint[:77] + "..."
+                sys.stdout.write(f"  [{tname}] {hint}\n" if hint else f"  [{tname}]\n")
+                sys.stdout.flush()
+        elif ev == "message" and event.get("role") == "assistant":
             content = event.get("content")
             if isinstance(content, str) and content:
                 if event.get("delta"):
@@ -121,13 +145,8 @@ with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as log:
                         in_delta = False
                     sys.stdout.write(content + "\n\n")
                 sys.stdout.flush()
-            elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
-                        sys.stdout.write(part["text"] + "\n\n")
-                        sys.stdout.flush()
-        elif etype == "result" and in_delta:
-            sys.stdout.write("\n\n")
+        elif ev == "result" and in_delta:
+            sys.stdout.write("\n")
             sys.stdout.flush()
             in_delta = False
 '
@@ -146,18 +165,25 @@ with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
             event = json.loads(line)
         except ValueError:
             continue
-        etype = event.get("type")
-        if etype == "message" and event.get("role") == "assistant":
+        ev = event.get("event") or event.get("type")
+        if ev == "step_update":
+            su = event.get("step_update") or {}
+            if su.get("step_type") == "agent_response":
+                delta = su.get("text_delta")
+                if isinstance(delta, str) and delta:
+                    chunks.append(delta)
+        elif ev == "message" and event.get("role") == "assistant":
             content = event.get("content")
             if isinstance(content, str) and content:
                 chunks.append(content)
-        elif etype == "result":
-            if isinstance(event.get("status"), str):
-                status = event["status"]
-            if isinstance(event.get("response"), str) and event["response"]:
-                response = event["response"]
-            elif isinstance(event.get("result"), str) and event["result"]:
-                response = event["result"]
+        elif ev == "result":
+            res = event.get("result") if isinstance(event.get("result"), dict) else event
+            if isinstance(res.get("status"), str):
+                status = res["status"]
+            if isinstance(res.get("response"), str) and res["response"]:
+                response = res["response"]
+            elif isinstance(res.get("result"), str) and res["result"]:
+                response = res["result"]
 if not response and chunks:
     response = "".join(chunks)
 try:
