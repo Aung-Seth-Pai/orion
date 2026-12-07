@@ -12,11 +12,11 @@ See `issues/prd.md` (Phase 2 — Security and Privacy Fixes, Further Notes) and 
 
 ## Acceptance criteria
 
-- [ ] Default-browser URL launching on Windows no longer invokes `cmd /C start`; it opens `http://`, `https://`, and `file://` URLs directly through Windows OS APIs without shell metacharacter interpretation
-- [ ] Windows IDE launching handles direct `.exe` binaries and `PATHEXT`/`.cmd` shims safely without interpreting `&`, `|`, `^`, or `%` inside folder paths or IDE commands as `cmd.exe` command separators
-- [ ] `src-tauri/tests/windows_launcher_security.rs` pins `E8` (regression tests verifying URLs with `&`/`|`/`^` and folder paths with `&` and spaces are handled safely and never build an unescaped `cmd /C` invocation)
-- [ ] All preserved platform, DB, and backup tests from `001` remain green, and both Windows and macOS targets pass `cargo test --lib` and `cargo clippy --lib --all-targets -- -D warnings`
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(004)` in the code wherever it lives in code
+- [x] Default-browser URL launching on Windows no longer invokes `cmd /C start`; it opens `http://`, `https://`, and `file://` URLs directly through Windows OS APIs without shell metacharacter interpretation
+- [x] Windows IDE launching handles direct `.exe` binaries and `PATHEXT`/`.cmd` shims safely without interpreting `&`, `|`, `^`, or `%` inside folder paths or IDE commands as `cmd.exe` command separators
+- [x] `src-tauri/tests/windows_launcher_security.rs` pins `E8` (regression tests verifying URLs with `&`/`|`/`^` and folder paths with `&` and spaces are handled safely and never build an unescaped `cmd /C` invocation)
+- [x] All preserved platform, DB, and backup tests from `001` remain green, and both Windows and macOS targets pass `cargo test --lib` and `cargo clippy --lib --all-targets -- -D warnings`
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(004)` in the code wherever it lives in code
 
 ## Human input needed
 
