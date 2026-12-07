@@ -14,12 +14,12 @@ See `issues/prd.md` (Phase 2 — Security and Privacy Fixes, Risks and Mitigatio
 
 ## Acceptance criteria
 
-- [ ] A new Rust command opens the native save dialog (`orion_backup.json` / `.json` filter) on the Rust side and writes the exported JSON directly to the chosen path (returning `Option<String>` — `None` if cancelled), so the webview never passes arbitrary paths to Rust and no frontend wildcard filesystem write is required; `exportBackupToFile` in `src/api/settings.ts` calls it while keeping the existing `export_all_data` command working for `E3` and preserving cancelled-dialog behavior (no Argon2id work done if the user cancels)
-- [ ] Tauri capabilities (`src-tauri/capabilities/default.json`) no longer grant `fs:allow-write-text-file` with `"path": "**"`
-- [ ] `src-tauri/tauri.conf.json` configures a non-null, strict Content Security Policy disallowing arbitrary remote scripts and `unsafe-eval` while allowing Orion's local assets, styles, and Web Audio
-- [ ] `src-tauri/tests/security_config.rs` pins `E9` by asserting `tauri.conf.json` has a non-null CSP with required directives and `capabilities/default.json` contains no wildcard `**` filesystem write grants
-- [ ] Existing frontend Settings characterization tests (`003`) and backend tests (`001`) stay green, and `npm run build` + `cargo clippy --lib --all-targets -- -D warnings` pass
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(005)` in the code wherever it lives in code
+- [x] A new Rust command opens the native save dialog (`orion_backup.json` / `.json` filter) on the Rust side and writes the exported JSON directly to the chosen path (returning `Option<String>` — `None` if cancelled), so the webview never passes arbitrary paths to Rust and no frontend wildcard filesystem write is required; `exportBackupToFile` in `src/api/settings.ts` calls it while keeping the existing `export_all_data` command working for `E3` and preserving cancelled-dialog behavior (no Argon2id work done if the user cancels)
+- [x] Tauri capabilities (`src-tauri/capabilities/default.json`) no longer grant `fs:allow-write-text-file` with `"path": "**"`
+- [x] `src-tauri/tauri.conf.json` configures a non-null, strict Content Security Policy disallowing arbitrary remote scripts and `unsafe-eval` while allowing Orion's local assets, styles, and Web Audio
+- [x] `src-tauri/tests/security_config.rs` pins `E9` by asserting `tauri.conf.json` has a non-null CSP with required directives and `capabilities/default.json` contains no wildcard `**` filesystem write grants
+- [x] Existing frontend Settings characterization tests (`003`) and backend tests (`001`) stay green, and `npm run build` + `cargo clippy --lib --all-targets -- -D warnings` pass
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(005)` in the code wherever it lives in code
 
 ## Decisions
 

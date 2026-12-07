@@ -1,6 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
-import { writeTextFile } from "@tauri-apps/plugin-fs";
 
 export function getSettings(): Promise<Record<string, string>> {
   return invoke("get_settings");
@@ -21,28 +19,18 @@ export function exportAllData(password: string | null): Promise<string> {
 }
 
 /**
- * Runs export_all_data and writes the result to a location chosen in the
- * native save dialog. Returns the chosen file path, or null if the user
- * cancelled the dialog.
+ * Opens the native save dialog on the Rust side and writes the exported backup
+ * directly to the chosen path. Returns the chosen file path, or null if the
+ * user cancelled the dialog (without running Argon2id key derivation).
  *
  * The extension stays .json either way. An encrypted backup is still a JSON
  * file -- an envelope whose payload is base64 -- so the save dialog, the file
  * picker on the way back in, and every sync tool keep behaving as they do now.
  */
-export async function exportBackupToFile(
+export function exportBackupToFile(
   password: string | null
 ): Promise<string | null> {
-  const filePath = await save({
-    defaultPath: "orion_backup.json",
-    filters: [{ name: "JSON backup", extensions: ["json"] }],
-  });
-  if (!filePath) return null;
-
-  // Only after a path is chosen, so a cancelled dialog does not spend half a
-  // second deriving a key for a file nobody will write.
-  const json = await exportAllData(password);
-  await writeTextFile(filePath, json);
-  return filePath;
+  return invoke<string | null>("export_backup_to_file", { password });
 }
 
 /** What can be told about a backup file without being able to open it. */

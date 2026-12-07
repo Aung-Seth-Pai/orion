@@ -18,7 +18,7 @@ mod tray;
 use commands::{
     create_resource, create_script, create_task, create_workspace, delete_env_var, delete_resource,
     delete_script, delete_task, delete_workspace, execute_script, export_all_data,
-    find_resource_by_target, get_ai_status,
+    export_backup_to_file, find_resource_by_target, get_ai_status,
     get_env_vars, get_resources, get_scripts, get_settings, get_tasks,
     get_all_workspace_times, get_platform_info, get_workspace_time, get_workspaces, import_data,
     inspect_backup,
@@ -304,6 +304,7 @@ pub fn run() {
             get_settings,
             update_setting,
             export_all_data,
+            export_backup_to_file,
             import_data,
             inspect_backup,
             get_platform_info,

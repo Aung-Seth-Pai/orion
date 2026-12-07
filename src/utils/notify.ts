@@ -11,6 +11,9 @@ import {
  * Played from the main window rather than the alert window: the alert has never
  * received a user gesture, so its AudioContext would start suspended and produce
  * nothing.
+ *
+ * COMPROMISE(005): Live Web Audio playback under the strict Tauri CSP is not
+ * verifiable in jsdom; verified during desktop QA (issue 014).
  */
 export function playBeep(): void {
   try {

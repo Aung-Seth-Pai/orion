@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -8,6 +8,7 @@ use rusqlite::types::{ToSql, ToSqlOutput};
 use rusqlite::{params, params_from_iter};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tokio::task::spawn_blocking;
 
@@ -3001,6 +3002,70 @@ pub fn export_all_data_from_conn(
         Some(pw) => crypto::encrypt_backup(json.as_str(), pw),
         None => Ok(json),
     }
+}
+
+/// Exports every user table from `conn` (encrypted when `password` is
+/// supplied) and writes the resulting JSON directly to `dest`.
+///
+/// The JSON is built and encrypted before touching `dest`, so an invalid
+/// password or serialization error never creates or overwrites the target file.
+pub fn write_backup_to_path(
+    conn: &rusqlite::Connection,
+    dest: &Path,
+    password: Option<&str>,
+) -> Result<String, String> {
+    let json = export_all_data_from_conn(conn, password)?;
+    std::fs::write(dest, json.as_bytes())
+        .map_err(|e| format!("failed to write backup file: {e}"))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Opens the native save dialog on the Rust side and writes the exported
+/// backup directly to the user-chosen file.
+///
+/// Returning `None` means the user cancelled the dialog; no database read or
+/// Argon2id key derivation happens in that case. Keeping both the save dialog
+/// and the file write inside Rust avoids granting the webview wildcard
+/// filesystem write permissions (`E9`).
+#[tauri::command]
+pub async fn export_backup_to_file(
+    app: AppHandle,
+    db: State<'_, Db>,
+    password: Option<String>,
+) -> Result<Option<String>, String> {
+    let chosen = {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut builder = app
+            .dialog()
+            .file()
+            .set_file_name("orion_backup.json")
+            .add_filter("JSON backup", &["json"]);
+        if let Some(main_window) = app.get_webview_window("main") {
+            builder = builder.set_parent(&main_window);
+        }
+        builder.save_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+        rx.await
+            .map_err(|_| "save dialog closed unexpectedly".to_string())?
+    };
+
+    let Some(file_path) = chosen else {
+        return Ok(None);
+    };
+    let dest = file_path
+        .into_path()
+        .map_err(|e| format!("invalid backup save path: {e}"))?;
+
+    let conn = db.0.clone();
+    let saved_path = spawn_blocking(move || {
+        let guard = lock_db(&conn)?;
+        write_backup_to_path(&guard, &dest, password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))??;
+
+    Ok(Some(saved_path))
 }
 
 /// Exports everything as JSON, encrypted when a password is given.
