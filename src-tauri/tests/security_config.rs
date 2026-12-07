@@ -6,11 +6,6 @@
 //!   write permissions such as `fs:allow-write-text-file`.
 //! - Backup file saving runs on the Rust side rather than via frontend
 //!   `plugin-fs` writes.
-//!
-//! COMPROMISE(005): Real-desktop visual rendering across all 3 windows and 4
-//! themes plus live Web Audio Pomodoro beep playback under this CSP cannot be
-//! exercised in headless Rust/jsdom tests and are verified during desktop QA
-//! (tracked in `issues/compromises.md`, resolved by issue 014).
 
 use std::collections::HashMap;
 use std::fs;

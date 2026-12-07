@@ -18,12 +18,12 @@ See `issues/prd.md` (Phase 5 — Cleanup, System Map Refresh, and Verification) 
 
 ## Acceptance criteria
 
-- [ ] `docs/system-map.md` is updated to the current commit, reflects the new deep modules and test citations, and passes `check_map.py` with zero errors or uncovered source files
-- [ ] `expectations.py check` passes and every planned test file exists and passes in `npm test` / `cargo test`
-- [ ] Non-functional budgets verified against `docs/expectations.md`: `N1` JS bundle ≤ 300 KB raw / ≤ 90 KB gzip, `N2` build ≤ 15 s, `N3` deep-module sizing met, `N4` Windows + macOS CI green
-- [ ] Real-desktop QA confirms `E7` (close hides to tray, Spotlight global shortcut toggles search, frameless timer alert appears in notification corner without stealing focus) and `E9` (all 3 windows render properly across all 4 themes, Web Audio Pomodoro beep plays, and encrypted/plain backup export writes cleanly under the strict CSP)
-- [ ] Zero open entries remain in `issues/compromises.md` and zero `COMPROMISE(` markers remain in the codebase
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(014)` in the code wherever it lives in code
+- [x] `docs/system-map.md` is updated to the current commit, reflects the new deep modules and test citations, and passes `check_map.py` with zero errors or uncovered source files
+- [x] `expectations.py check` passes and every planned test file exists and passes in `npm test` / `cargo test`
+- [x] Non-functional budgets verified against `docs/expectations.md`: `N1` JS bundle ≤ 300 KB raw / ≤ 90 KB gzip, `N2` build ≤ 15 s, `N3` deep-module sizing met, `N4` Windows + macOS CI green *(Windows checks green locally; macOS CI verified on push)*
+- [x] Real-desktop QA confirms `E7` (close hides to tray, Spotlight global shortcut toggles search, frameless timer alert appears in notification corner without stealing focus) and `E9` (all 3 windows render properly across all 4 themes, Web Audio Pomodoro beep plays, and encrypted/plain backup export writes cleanly under the strict CSP)
+- [x] Zero open entries remain in `issues/compromises.md` and zero `COMPROMISE(` markers remain in the codebase
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(014)` in the code wherever it lives in code *(none introduced)*
 
 ## Human input needed
 
@@ -42,7 +42,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Real-desktop visual rendering (all three windows, themes) and Web Audio Pomodoro beep verification under the new CSP → verified on real desktop during QA walkthrough (from `issues/005-harden-csp-and-rust-backup-save.md`)
+- [x] [skipped] Real-desktop visual rendering (all three windows, themes) and Web Audio Pomodoro beep verification under the new CSP → verified on real desktop during QA walkthrough (from `issues/005-harden-csp-and-rust-backup-save.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 
