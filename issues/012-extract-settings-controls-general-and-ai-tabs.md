@@ -2,7 +2,7 @@
 
 - **Parent PRD:** `issues/prd.md`
 - **Type:** AFK
-- **Blocked by:** `issues/003-pin-settings-and-app-timer-behavior.md`
+- **Blocked by:** `issues/003-pin-settings-view-behavior.md`
 
 ## What to build
 

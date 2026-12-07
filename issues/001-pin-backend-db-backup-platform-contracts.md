@@ -16,7 +16,8 @@ See `issues/prd.md` (Phase 1 — Characterization Safety Net, Testing Decisions)
 - [ ] `src-tauri/tests/db_contract.rs` pins `E2`: verifies fresh and legacy (schema v0–v3) databases converge to `SCHEMA_VERSION` 3 with `sqlite-vec` registered and zero data loss across workspaces, resources, scripts, timers, tasks, env vars, and settings
 - [ ] `src-tauri/tests/platform_contract.rs` pins `E4`: verifies runnable vs. storable script types, human-readable unrunnable explanations for cross-platform/unknown script types, native path normalization, and browser fallback contracts
 - [ ] Each pinning test file covers only `preserve` expectations (no `fix-bug` or `may-change` assertions mixed in)
-- [ ] All tests pass on today's code via `cargo test --lib` and integration tests (`cargo test`), and `cargo clippy --lib --all-targets -- -D warnings` is clean on Windows and macOS
+- [ ] `.github/workflows/ci.yml` runs `cargo test --lib --tests` (instead of `cargo test --lib` only) so integration tests in `src-tauri/tests/*.rs` execute on both Windows and macOS CI
+- [ ] All tests pass on today's code via `cargo test --lib --tests`, and `cargo clippy --all-targets -- -D warnings` is clean on Windows and macOS
 - [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(001)` in the code wherever it lives in code
 
 ## Compromises allowed

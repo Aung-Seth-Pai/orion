@@ -8,6 +8,7 @@
   - `issues/006-mask-env-var-values-in-modal.md`
   - `issues/011-extract-timers-backup-settings-and-finish-commands-split.md`
   - `issues/013-extract-settings-data-tab-and-finalize-shell.md`
+  - `issues/015-pin-app-timer-behavior.md`
 
 ## What to build
 
