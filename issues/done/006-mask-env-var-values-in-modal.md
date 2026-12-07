@@ -12,12 +12,12 @@ See `issues/prd.md` (Phase 2 — Security and Privacy Fixes) and `docs/expectati
 
 ## Acceptance criteria
 
-- [ ] Stored non-empty environment variable values render masked by default (e.g., `••••••••`) when `EnvVarsModal` opens; empty values remain clearly indicated (e.g., `«empty»`)
-- [ ] Each stored variable row has an accessible Show/Hide eye toggle button (`aria-label`) that reveals or hides only that row's value independently
-- [ ] Adding, updating, and deleting variables continues to work identically (including alphabetical sorting, Enter to save, Escape to close, and optimistic delete rollback on error)
-- [ ] `src/components/__tests__/EnvVarsModal.test.tsx` pins `E10` through the component's rendered DOM and mocked IPC interface (masking by default, per-row reveal/hide, CRUD flows)
-- [ ] `npm test` and `npm run build` pass cleanly
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(006)` in the code wherever it lives in code
+- [x] Stored non-empty environment variable values render masked by default (e.g., `••••••••`) when `EnvVarsModal` opens; empty values remain clearly indicated (e.g., `«empty»`)
+- [x] Each stored variable row has an accessible Show/Hide eye toggle button (`aria-label`) that reveals or hides only that row's value independently
+- [x] Adding, updating, and deleting variables continues to work identically (including alphabetical sorting, Enter to save, Escape to close, and optimistic delete rollback on error)
+- [x] `src/components/__tests__/EnvVarsModal.test.tsx` pins `E10` through the component's rendered DOM and mocked IPC interface (masking by default, per-row reveal/hide, CRUD flows)
+- [x] `npm test` and `npm run build` pass cleanly
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(006)` in the code wherever it lives in code
 
 ## Compromises allowed
 

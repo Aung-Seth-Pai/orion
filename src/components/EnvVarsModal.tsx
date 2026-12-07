@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Loader2, Plus, X } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Loader2, Plus, X } from "lucide-react";
 import { deleteEnvVar, getEnvVars, setEnvVar } from "../api/envvars";
 import type { EnvVar, Workspace } from "../types";
+
+const MASKED_VALUE = "••••••••";
 
 interface EnvVarsModalProps {
   workspace: Workspace;
@@ -12,12 +14,14 @@ interface EnvVarsModalProps {
 export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsModalProps) {
   const [vars, setVars] = useState<EnvVar[]>([]);
   const [loading, setLoading] = useState(true);
+  const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set());
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    setRevealedIds(new Set());
     getEnvVars(workspace.id)
       .then((list) => !cancelled && setVars(list))
       .catch((e) => !cancelled && onError(String(e)))
@@ -28,11 +32,26 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace.id]);
 
+  function toggleReveal(id: string) {
+    setRevealedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
-    } else if (e.key === "Enter") {
+    } else if (
+      e.key === "Enter" &&
+      !(e.target instanceof HTMLElement && e.target.closest("button"))
+    ) {
       e.preventDefault();
       void handleSave();
     }
@@ -57,6 +76,12 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
           a.envKey.localeCompare(b.envKey, undefined, { sensitivity: "base" })
         );
       });
+      setRevealedIds((prev) => {
+        if (!prev.has(saved.id)) return prev;
+        const next = new Set(prev);
+        next.delete(saved.id);
+        return next;
+      });
       setKey("");
       setValue("");
     } catch (e) {
@@ -72,6 +97,12 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
     setVars((prev) => prev.filter((v) => v.id !== id));
     try {
       await deleteEnvVar(id);
+      setRevealedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     } catch (e) {
       onError(String(e));
       setVars(snapshot);
@@ -116,26 +147,56 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
             </p>
           ) : (
             <ul className="space-y-1">
-              {vars.map((v) => (
-                <li
-                  key={v.id}
-                  className="group flex items-center gap-2 rounded bg-void/70 px-2.5 py-1.5 ring-1 ring-rule"
-                >
-                  <span className="shrink-0 font-mono text-[11px] text-accent-ink">
-                    {v.envKey}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-muted">
-                    = {v.envValue || "«empty»"}
-                  </span>
-                  <button
-                    onClick={() => void handleDelete(v.id)}
-                    title={`Delete ${v.envKey}`}
-                    className="rounded p-0.5 text-ink-faint opacity-0 transition-opacity hover:text-danger-ink group-hover:opacity-100"
+              {vars.map((v) => {
+                const isRevealed = revealedIds.has(v.id);
+                const displayValue = !v.envValue
+                  ? "«empty»"
+                  : isRevealed
+                    ? v.envValue
+                    : MASKED_VALUE;
+                return (
+                  <li
+                    key={v.id}
+                    className="group flex items-center gap-2 rounded bg-void/70 px-2.5 py-1.5 ring-1 ring-rule"
                   >
-                    <X size={12} />
-                  </button>
-                </li>
-              ))}
+                    <span className="shrink-0 font-mono text-[11px] text-accent-ink">
+                      {v.envKey}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-muted">
+                      = {displayValue}
+                    </span>
+                    {v.envValue && (
+                      <button
+                        type="button"
+                        onClick={() => toggleReveal(v.id)}
+                        title={
+                          isRevealed
+                            ? `Hide value for ${v.envKey}`
+                            : `Show value for ${v.envKey}`
+                        }
+                        aria-label={
+                          isRevealed
+                            ? `Hide value for ${v.envKey}`
+                            : `Show value for ${v.envKey}`
+                        }
+                        aria-pressed={isRevealed}
+                        className="shrink-0 rounded p-0.5 text-ink-faint transition-colors hover:text-ink"
+                      >
+                        {isRevealed ? <EyeOff size={12} /> : <Eye size={12} />}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(v.id)}
+                      title={`Delete ${v.envKey}`}
+                      aria-label={`Delete ${v.envKey}`}
+                      className="shrink-0 rounded p-0.5 text-ink-faint opacity-0 transition-opacity hover:text-danger-ink focus-visible:opacity-100 group-hover:opacity-100"
+                    >
+                      <X size={12} />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -155,7 +216,6 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
             <input
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              onKeyDown={onKeyDown}
               placeholder="value"
               maxLength={4096}
               spellCheck={false}
