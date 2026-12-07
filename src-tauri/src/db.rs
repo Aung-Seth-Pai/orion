@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
@@ -87,7 +87,7 @@ const MIGRATIONS: &[&str] = &[
 /// matching block in [`apply_versioned_migrations`] whenever an existing
 /// database needs altering — the base `MIGRATIONS` batch above only ever runs
 /// `CREATE TABLE IF NOT EXISTS`, so it cannot change a table that already exists.
-const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Vector index backing semantic search. `sqlite-vec` stores the embeddings in
 /// shadow tables inside the same `data.db` file, so a backup of that one file
@@ -235,7 +235,7 @@ fn apply_versioned_migrations(conn: &Connection) -> Result<(), Box<dyn std::erro
 /// Brings an open connection up to the current schema: base tables first, then
 /// the versioned upgrades. Split out of [`Db::initialize`] so tests can build
 /// an equivalent database in memory.
-pub(crate) fn init_schema(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
+pub fn init_schema(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     for migration in MIGRATIONS {
         conn.execute_batch(migration)?;
     }
@@ -250,15 +250,53 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+/// Opens an on-disk SQLite database at `db_path` with `sqlite-vec` registered
+/// first, WAL journaling, foreign keys, busy timeout, and the full migrated
+/// schema. Used by [`Db::initialize`] and pinned by `tests/db_contract.rs`.
+pub fn open_at_path(db_path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
+    // Must precede Connection::open: auto-extensions only apply to
+    // connections opened after they are registered.
+    register_vector_extension()?;
+
+    let conn = Connection::open(db_path)
+        .map_err(|e| format!("failed to open database at {}: {e}", db_path.display()))?;
+
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|e| format!("failed to enable WAL mode: {e}"))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|e| format!("failed to enforce foreign keys: {e}"))?;
+    conn.pragma_update(None, "busy_timeout", 5000)
+        .map_err(|e| format!("failed to set busy timeout: {e}"))?;
+
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
+/// Opens a bare in-memory SQLite connection with `sqlite-vec` registered and
+/// foreign keys enabled, without running migrations yet. Useful for testing
+/// legacy schema upgrades before calling [`init_schema`].
+pub fn open_in_memory_raw() -> Result<Connection, String> {
+    register_vector_extension()?;
+    let conn = Connection::open_in_memory()
+        .map_err(|e| format!("failed to open in-memory database: {e}"))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|e| format!("failed to enforce foreign keys: {e}"))?;
+    Ok(conn)
+}
+
+/// Opens an in-memory SQLite database initialized to [`SCHEMA_VERSION`],
+/// matching what [`Db::initialize`] sets up for production runs.
+pub fn open_in_memory() -> Result<Connection, Box<dyn std::error::Error>> {
+    let conn = open_in_memory_raw()?;
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
 #[derive(Clone)]
 pub struct Db(pub Arc<Mutex<Connection>>);
 
 impl Db {
     pub fn initialize(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
-        // Must precede Connection::open: auto-extensions only apply to
-        // connections opened after they are registered.
-        register_vector_extension()?;
-
         let dir: PathBuf = app
             .path()
             .app_data_dir()
@@ -268,17 +306,7 @@ impl Db {
             .map_err(|e| format!("failed to create app data dir {}: {e}", dir.display()))?;
 
         let db_path = dir.join("data.db");
-        let conn = Connection::open(&db_path)
-            .map_err(|e| format!("failed to open database at {}: {e}", db_path.display()))?;
-
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| format!("failed to enable WAL mode: {e}"))?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(|e| format!("failed to enforce foreign keys: {e}"))?;
-        conn.pragma_update(None, "busy_timeout", 5000)
-            .map_err(|e| format!("failed to set busy timeout: {e}"))?;
-
-        init_schema(&conn)?;
+        let conn = open_at_path(&db_path)?;
 
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
@@ -289,11 +317,7 @@ impl Db {
 /// a connection that is missing `vec0`.
 #[cfg(test)]
 pub(crate) fn open_test_connection() -> Connection {
-    register_vector_extension().expect("vector extension must register");
-    let conn = Connection::open_in_memory().expect("in-memory database must open");
-    conn.pragma_update(None, "foreign_keys", "ON")
-        .expect("foreign keys must enable");
-    conn
+    open_in_memory_raw().expect("in-memory database must open with vector extension")
 }
 
 #[cfg(test)]

@@ -1023,7 +1023,8 @@ fn row_to_resource(row: &rusqlite::Row) -> rusqlite::Result<Resource> {
 /// therefore *not* recognised, which is deliberate: storing it would produce a
 /// resource that fails later with an obscure launcher error instead of being
 /// refused up front.
-fn normalize_target_path(resource_type: &str, target: &str) -> Result<String, String> {
+/// Pinned by `tests/platform_contract.rs`; keep re-exported from `commands`.
+pub fn normalize_target_path(resource_type: &str, target: &str) -> Result<String, String> {
     let trimmed = target.trim();
 
     // Folders are stored and launched as native paths, not URLs.
@@ -1465,16 +1466,15 @@ pub async fn launch_resource(
             // back to the system default opens the link rather than refusing
             // it, which is what the user wanted; the stored preference is left
             // alone so it still works when they go back.
-            let app = if app != "default" && !platform::PREFERRED_APPS.contains(&app) {
+            let app = platform::effective_browser(app);
+            if app != target.preferred_app.as_str() {
                 log::info!(
-                    "Resource '{log_id}' prefers '{app}', which is not available on {}; \
+                    "Resource '{log_id}' prefers '{}', which is not available on {}; \
                      using the default browser",
+                    target.preferred_app,
                     platform::OS
                 );
-                "default"
-            } else {
-                app
-            };
+            }
 
             let launched = if app == "default" {
                 platform::open_url_default(url)
@@ -2652,6 +2652,134 @@ pub async fn open_log_folder(app: AppHandle) -> Result<(), String> {
     platform::reveal_path(&dir)
 }
 
+/// Exports every user table from `conn` as JSON, encrypted when `password` is
+/// supplied. Core implementation behind [`export_all_data`] and pinned by
+/// `tests/backup_contract.rs`; keep re-exported from `commands`.
+pub fn export_all_data_from_conn(
+    conn: &rusqlite::Connection,
+    password: Option<&str>,
+) -> Result<String, String> {
+    let exported_at: String = conn
+        .query_row("SELECT datetime('now')", [], |row| row.get(0))
+        .map_err(|e| format!("failed to read timestamp: {e}"))?;
+
+    let workspaces = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM workspaces ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
+            ))
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        let rows = stmt
+            .query_map([], row_to_workspace)
+            .map_err(|e| format!("failed to query workspaces: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read workspace row: {e}"))?
+    };
+
+    let resources = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {RESOURCE_COLUMNS} FROM resources ORDER BY sort_order ASC, created_at ASC, rowid ASC"
+            ))
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        let rows = stmt
+            .query_map([], row_to_resource)
+            .map_err(|e| format!("failed to query resources: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read resource row: {e}"))?
+    };
+
+    let scripts = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {SCRIPT_COLUMNS} FROM automation_scripts ORDER BY sort_order ASC, created_at ASC, rowid ASC"
+            ))
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        let rows = stmt
+            .query_map([], row_to_script)
+            .map_err(|e| format!("failed to query scripts: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read script row: {e}"))?
+    };
+
+    let timer_logs = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, duration_seconds, session_type, started_at, ended_at
+                 FROM timer_logs ORDER BY started_at ASC",
+            )
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(TimerLog {
+                    id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    duration_seconds: row.get(2)?,
+                    session_type: row.get(3)?,
+                    started_at: row.get(4)?,
+                    ended_at: row.get(5)?,
+                })
+            })
+            .map_err(|e| format!("failed to query timer logs: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read timer log row: {e}"))?
+    };
+
+    let tasks = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, title, is_completed, created_at
+                 FROM tasks ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        let rows = stmt
+            .query_map([], row_to_task)
+            .map_err(|e| format!("failed to query tasks: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read task row: {e}"))?
+    };
+
+    let env_vars = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, env_key, env_value
+                 FROM workspace_env_vars ORDER BY workspace_id ASC, env_key COLLATE NOCASE ASC",
+            )
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(EnvVar {
+                    id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    env_key: row.get(2)?,
+                    env_value: row.get(3)?,
+                })
+            })
+            .map_err(|e| format!("failed to query env vars: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read env var row: {e}"))?
+    };
+
+    let payload = BackupPayload {
+        version: BACKUP_VERSION + 1,
+        exported_at,
+        workspaces,
+        resources,
+        automation_scripts: scripts,
+        timer_logs,
+        tasks,
+        workspace_env_vars: env_vars,
+    };
+
+    let json = serde_json::to_string(&payload)
+        .map_err(|e| format!("failed to serialize backup: {e}"))?;
+
+    match password {
+        Some(pw) => crypto::encrypt_backup(json.as_str(), pw),
+        None => Ok(json),
+    }
+}
+
 /// Exports everything as JSON, encrypted when a password is given.
 ///
 /// With no password the output is exactly what earlier versions wrote, so a
@@ -2666,132 +2794,21 @@ pub async fn export_all_data(
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-
-        let exported_at: String = guard
-            .query_row("SELECT datetime('now')", [], |row| row.get(0))
-            .map_err(|e| format!("failed to read timestamp: {e}"))?;
-
-        let workspaces = {
-            let mut stmt = guard
-                .prepare(&format!(
-                    "SELECT {COLUMNS} FROM workspaces ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
-                ))
-                .map_err(|e| format!("failed to prepare query: {e}"))?;
-            let rows = stmt
-                .query_map([], row_to_workspace)
-                .map_err(|e| format!("failed to query workspaces: {e}"))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("failed to read workspace row: {e}"))?
-        };
-
-        let resources = {
-            let mut stmt = guard
-                .prepare(&format!(
-                    "SELECT {RESOURCE_COLUMNS} FROM resources ORDER BY sort_order ASC, created_at ASC, rowid ASC"
-                ))
-                .map_err(|e| format!("failed to prepare query: {e}"))?;
-            let rows = stmt
-                .query_map([], row_to_resource)
-                .map_err(|e| format!("failed to query resources: {e}"))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("failed to read resource row: {e}"))?
-        };
-
-        let scripts = {
-            let mut stmt = guard
-                .prepare(&format!(
-                    "SELECT {SCRIPT_COLUMNS} FROM automation_scripts ORDER BY sort_order ASC, created_at ASC, rowid ASC"
-                ))
-                .map_err(|e| format!("failed to prepare query: {e}"))?;
-            let rows = stmt
-                .query_map([], row_to_script)
-                .map_err(|e| format!("failed to query scripts: {e}"))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("failed to read script row: {e}"))?
-        };
-
-        let timer_logs = {
-            let mut stmt = guard
-                .prepare(
-                    "SELECT id, workspace_id, duration_seconds, session_type, started_at, ended_at
-                     FROM timer_logs ORDER BY started_at ASC",
-                )
-                .map_err(|e| format!("failed to prepare query: {e}"))?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok(TimerLog {
-                        id: row.get(0)?,
-                        workspace_id: row.get(1)?,
-                        duration_seconds: row.get(2)?,
-                        session_type: row.get(3)?,
-                        started_at: row.get(4)?,
-                        ended_at: row.get(5)?,
-                    })
-                })
-                .map_err(|e| format!("failed to query timer logs: {e}"))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("failed to read timer log row: {e}"))?
-        };
-
-        let tasks = {
-            let mut stmt = guard
-                .prepare(
-                    "SELECT id, workspace_id, title, is_completed, created_at
-                     FROM tasks ORDER BY created_at ASC, rowid ASC",
-                )
-                .map_err(|e| format!("failed to prepare query: {e}"))?;
-            let rows = stmt
-                .query_map([], row_to_task)
-                .map_err(|e| format!("failed to query tasks: {e}"))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("failed to read task row: {e}"))?
-        };
-
-        let env_vars = {
-            let mut stmt = guard
-                .prepare(
-                    "SELECT id, workspace_id, env_key, env_value
-                     FROM workspace_env_vars ORDER BY workspace_id ASC, env_key COLLATE NOCASE ASC",
-                )
-                .map_err(|e| format!("failed to prepare query: {e}"))?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok(EnvVar {
-                        id: row.get(0)?,
-                        workspace_id: row.get(1)?,
-                        env_key: row.get(2)?,
-                        env_value: row.get(3)?,
-                    })
-                })
-                .map_err(|e| format!("failed to query env vars: {e}"))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("failed to read env var row: {e}"))?
-        };
-
-        let payload = BackupPayload {
-            version: BACKUP_VERSION + 1,
-            exported_at,
-            workspaces,
-            resources,
-            automation_scripts: scripts,
-            timer_logs,
-            tasks,
-            workspace_env_vars: env_vars,
-        };
-
-        let json = serde_json::to_string(&payload)
-            .map_err(|e| format!("failed to serialize backup: {e}"))?;
-
         // Encrypting happens on this thread rather than after the await:
         // deriving the key is half a second of deliberate CPU work, which
         // would otherwise block the async runtime and freeze the window.
-        match password.as_deref() {
-            Some(pw) => crypto::encrypt_backup(json.as_str(), pw),
-            None => Ok(json),
-        }
+        export_all_data_from_conn(&guard, password.as_deref())
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Synchronous core behind [`inspect_backup`]; pinned by
+/// `tests/backup_contract.rs`. Keep re-exported from `commands`.
+pub fn inspect_backup_text(text: &str) -> BackupInfo {
+    BackupInfo {
+        encrypted: crypto::is_encrypted(text),
+    }
 }
 
 /// Says whether a chosen file needs a password, so the import dialog can ask
@@ -2804,11 +2821,9 @@ pub async fn export_all_data(
 pub async fn inspect_backup(text: String) -> Result<BackupInfo, String> {
     // Recognising the envelope means parsing the JSON, and a plain backup can
     // be tens of megabytes, so it does not happen on the UI's thread.
-    spawn_blocking(move || BackupInfo {
-        encrypted: crypto::is_encrypted(&text),
-    })
-    .await
-    .map_err(|e| format!("background task failed: {e}"))
+    spawn_blocking(move || inspect_backup_text(&text))
+        .await
+        .map_err(|e| format!("background task failed: {e}"))
 }
 
 fn insert_workspace(tx: &rusqlite::Transaction, w: &Workspace) -> Result<(), String> {
@@ -3038,6 +3053,96 @@ fn unseal_backup(json_payload: String, password: Option<&str>) -> Result<String,
     Ok(plain)
 }
 
+fn unseal_and_parse_backup(
+    json_payload: String,
+    password: Option<&str>,
+) -> Result<BackupPayload, String> {
+    if json_payload.len() > MAX_ENVELOPE_BYTES {
+        return Err("Backup file is too large (max 48 MB)".into());
+    }
+
+    let json_payload = unseal_backup(json_payload, password)?;
+
+    let mut payload: BackupPayload =
+        serde_json::from_str(&json_payload).map_err(|e| format!("Invalid backup file: {e}"))?;
+
+    if payload.version != BACKUP_VERSION && payload.version != BACKUP_VERSION + 1 {
+        return Err(format!(
+            "Unsupported backup version {} (expected {BACKUP_VERSION} or {})",
+            payload.version,
+            BACKUP_VERSION + 1
+        ));
+    }
+
+    drop_orphaned_rows(&mut payload);
+    Ok(payload)
+}
+
+fn replace_database_with_backup(
+    conn: &mut rusqlite::Connection,
+    payload: &BackupPayload,
+) -> Result<ImportSummary, String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("failed to begin transaction: {e}"))?;
+
+    // Full replacement. Explicit deletes cover rows the cascade cannot
+    // reach (global scripts have no parent workspace, and the vector index
+    // is a virtual table so nothing cascades into it at all). Imported rows
+    // are left unindexed here; they pick up vectors as they are edited, or
+    // through a re-index pass.
+    clear_vector_index(&tx)?;
+    tx.execute("DELETE FROM workspace_env_vars", [])
+        .map_err(|e| format!("failed to clear variables: {e}"))?;
+    tx.execute("DELETE FROM tasks", [])
+        .map_err(|e| format!("failed to clear tasks: {e}"))?;
+    tx.execute("DELETE FROM automation_scripts", [])
+        .map_err(|e| format!("failed to clear scripts: {e}"))?;
+    tx.execute("DELETE FROM timer_logs", [])
+        .map_err(|e| format!("failed to clear timers: {e}"))?;
+    tx.execute("DELETE FROM resources", [])
+        .map_err(|e| format!("failed to clear resources: {e}"))?;
+    tx.execute("DELETE FROM workspaces", [])
+        .map_err(|e| format!("failed to clear workspaces: {e}"))?;
+
+    for workspace in &payload.workspaces {
+        insert_workspace(&tx, workspace)?;
+    }
+    for resource in &payload.resources {
+        insert_resource(&tx, resource)?;
+    }
+    for script in &payload.automation_scripts {
+        insert_script(&tx, script)?;
+    }
+    for timer in &payload.timer_logs {
+        insert_timer_log(&tx, timer)?;
+    }
+    for task in &payload.tasks {
+        insert_task(&tx, task)?;
+    }
+    for env_var in &payload.workspace_env_vars {
+        insert_env_var(&tx, env_var)?;
+    }
+
+    // If any insert above failed, dropping `tx` rolls everything back.
+    tx.commit()
+        .map_err(|e| format!("failed to commit import: {e}"))?;
+
+    Ok(summarise_import(payload))
+}
+
+/// Unseals, validates, and atomically imports a plaintext or encrypted backup
+/// into `conn`. Core implementation behind [`import_data`] and pinned by
+/// `tests/backup_contract.rs`; keep re-exported from `commands`.
+pub fn import_data_into_conn(
+    conn: &mut rusqlite::Connection,
+    json_payload: String,
+    password: Option<&str>,
+) -> Result<ImportSummary, String> {
+    let payload = unseal_and_parse_backup(json_payload, password)?;
+    replace_database_with_backup(conn, &payload)
+}
+
 #[tauri::command]
 pub async fn import_data(
     db: State<'_, Db>,
@@ -3054,69 +3159,10 @@ pub async fn import_data(
         // Decrypting is slow by design, and parsing a large file is slow by
         // accident; both happen here on the blocking pool so neither can
         // stall the async runtime or the UI.
-        let json_payload = unseal_backup(json_payload, password.as_deref())?;
-
-        let mut payload: BackupPayload =
-            serde_json::from_str(&json_payload).map_err(|e| format!("Invalid backup file: {e}"))?;
-
-        if payload.version != BACKUP_VERSION && payload.version != BACKUP_VERSION + 1 {
-            return Err(format!(
-                "Unsupported backup version {} (expected {BACKUP_VERSION} or {})",
-                payload.version,
-                BACKUP_VERSION + 1
-            ));
-        }
-
-        drop_orphaned_rows(&mut payload);
+        let payload = unseal_and_parse_backup(json_payload, password.as_deref())?;
 
         let mut guard = lock_db(&conn)?;
-        let tx = guard
-            .transaction()
-            .map_err(|e| format!("failed to begin transaction: {e}"))?;
-
-        // Full replacement. Explicit deletes cover rows the cascade cannot
-        // reach (global scripts have no parent workspace, and the vector index
-        // is a virtual table so nothing cascades into it at all). Imported rows
-        // are left unindexed here; they pick up vectors as they are edited, or
-        // through a re-index pass.
-        clear_vector_index(&tx)?;
-        tx.execute("DELETE FROM workspace_env_vars", [])
-            .map_err(|e| format!("failed to clear variables: {e}"))?;
-        tx.execute("DELETE FROM tasks", [])
-            .map_err(|e| format!("failed to clear tasks: {e}"))?;
-        tx.execute("DELETE FROM automation_scripts", [])
-            .map_err(|e| format!("failed to clear scripts: {e}"))?;
-        tx.execute("DELETE FROM timer_logs", [])
-            .map_err(|e| format!("failed to clear timers: {e}"))?;
-        tx.execute("DELETE FROM resources", [])
-            .map_err(|e| format!("failed to clear resources: {e}"))?;
-        tx.execute("DELETE FROM workspaces", [])
-            .map_err(|e| format!("failed to clear workspaces: {e}"))?;
-
-        for workspace in &payload.workspaces {
-            insert_workspace(&tx, workspace)?;
-        }
-        for resource in &payload.resources {
-            insert_resource(&tx, resource)?;
-        }
-        for script in &payload.automation_scripts {
-            insert_script(&tx, script)?;
-        }
-        for timer in &payload.timer_logs {
-            insert_timer_log(&tx, timer)?;
-        }
-        for task in &payload.tasks {
-            insert_task(&tx, task)?;
-        }
-        for env_var in &payload.workspace_env_vars {
-            insert_env_var(&tx, env_var)?;
-        }
-
-        // If any insert above failed, dropping `tx` rolls everything back.
-        tx.commit()
-            .map_err(|e| format!("failed to commit import: {e}"))?;
-
-        Ok(summarise_import(&payload))
+        replace_database_with_backup(&mut guard, &payload)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?

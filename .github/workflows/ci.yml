@@ -63,7 +63,7 @@ jobs:
       # several minutes and proves nothing extra about the code.
       - name: Test the backend
         working-directory: src-tauri
-        run: cargo test --lib --target ${{ matrix.target }}
+        run: cargo test --lib --tests --target ${{ matrix.target }}
 
       # --all-targets so test code is linted too. It caught a duplicated
       # #[test] attribute that was silently running one test twice.
