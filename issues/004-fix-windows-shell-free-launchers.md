@@ -1,7 +1,7 @@
 # 004: Eliminate Windows cmd /C shell parsing in URL and IDE launchers
 
 - **Parent PRD:** `issues/prd.md`
-- **Type:** HITL
+- **Type:** AFK
 - **Blocked by:** `issues/001-pin-backend-db-backup-platform-contracts.md`
 
 ## What to build
@@ -25,6 +25,10 @@ Confirm the preferred Windows URL-opening mechanism before editing `Cargo.toml`:
 2. **Option B:** Call Win32 `ShellExecuteW` directly via a minimal `windows-sys` dependency to avoid adding a higher-level crate.
 
 The maintainer chooses Option A or B; once confirmed, implementation proceeds cleanly.
+
+## Decisions
+
+- **Windows URL-opening mechanism:** Approved **Option A** — add the `open` crate to `src-tauri/Cargo.toml` so Windows URL launching calls Win32 `ShellExecuteW` directly without `cmd.exe`. No further human input is needed; flipped `Type` to `AFK`.
 
 ## Compromises allowed
 
