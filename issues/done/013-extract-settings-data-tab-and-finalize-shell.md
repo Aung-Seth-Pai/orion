@@ -14,10 +14,10 @@ See `issues/prd.md` (Phase 4 — Settings UI Deep-Module Extraction, Interim Sta
 
 ## Acceptance criteria
 
-- [ ] `DataSettingsTab` under `src/components/settings/` owns all Data tab state, export/import triggers (using the hardened Rust backup save from `005`), confirmation dialog, and `describeUnrunnable` formatting
-- [ ] `SettingsView.tsx` is reduced to tab navigation and layout framing with no leftover inline tab state or dialogs, and all three tab modules meet `N3`
-- [ ] All `SettingsView` characterization tests from `003` (`E5`), design-token/no-raw-colours tests, and `npm run build` pass unmodified
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(013)` in the code wherever it lives in code
+- [x] `DataSettingsTab` under `src/components/settings/` owns all Data tab state, export/import triggers (using the hardened Rust backup save from `005`), confirmation dialog, and `describeUnrunnable` formatting
+- [x] `SettingsView.tsx` is reduced to tab navigation and layout framing with no leftover inline tab state or dialogs, and all three tab modules meet `N3`
+- [x] All `SettingsView` characterization tests from `003` (`E5`), design-token/no-raw-colours tests, and `npm run build` pass unmodified
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(013)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -27,7 +27,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [module] Mixed-ownership `SettingsView.tsx` hosting extracted tabs alongside inline Data tab state/dialogs → thin tab shell delegating to three self-contained tab modules (from `issues/012-extract-settings-controls-general-and-ai-tabs.md`)
+- [x] [module] Mixed-ownership `SettingsView.tsx` hosting extracted tabs alongside inline Data tab state/dialogs → thin tab shell delegating to three self-contained tab modules (from `issues/012-extract-settings-controls-general-and-ai-tabs.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 
