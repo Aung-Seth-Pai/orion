@@ -310,6 +310,30 @@ pub async fn remove_ai_model(app: AppHandle, db: State<'_, Db>) -> Result<(), St
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
+/// Counts indexed and indexable items for [`get_ai_status`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_ai_status_from_conn(
+    conn: &rusqlite::Connection,
+    downloaded: bool,
+    model_bytes: u64,
+) -> Result<AiStatus, String> {
+    let count = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, [], |row| row.get::<_, i64>(0))
+            .map_err(|e| format!("failed to count rows: {e}"))
+    };
+
+    Ok(AiStatus {
+        downloaded,
+        model_bytes,
+        indexed_count: count("SELECT COUNT(*) FROM vec_items")?,
+        indexable_count: count(
+            "SELECT (SELECT COUNT(*) FROM workspaces)
+                  + (SELECT COUNT(*) FROM resources)
+                  + (SELECT COUNT(*) FROM automation_scripts)",
+        )?,
+    })
+}
+
 /// Whether semantic search is usable, and how far the index has got.
 #[tauri::command]
 pub async fn get_ai_status(app: AppHandle, db: State<'_, Db>) -> Result<AiStatus, String> {
@@ -320,22 +344,7 @@ pub async fn get_ai_status(app: AppHandle, db: State<'_, Db>) -> Result<AiStatus
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let count = |sql: &str| -> Result<i64, String> {
-            guard
-                .query_row(sql, [], |row| row.get::<_, i64>(0))
-                .map_err(|e| format!("failed to count rows: {e}"))
-        };
-
-        Ok(AiStatus {
-            downloaded,
-            model_bytes,
-            indexed_count: count("SELECT COUNT(*) FROM vec_items")?,
-            indexable_count: count(
-                "SELECT (SELECT COUNT(*) FROM workspaces)
-                      + (SELECT COUNT(*) FROM resources)
-                      + (SELECT COUNT(*) FROM automation_scripts)",
-            )?,
-        })
+        get_ai_status_from_conn(&guard, downloaded, model_bytes)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -366,36 +375,42 @@ fn workspace_cascade_ids(
     Ok(ids)
 }
 
+/// Connection-level core behind [`get_workspaces`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_workspaces_from_conn(conn: &rusqlite::Connection) -> Result<Vec<Workspace>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {COLUMNS} FROM workspaces ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
+        ))
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+
+    let rows = stmt
+        .query_map([], row_to_workspace)
+        .map_err(|e| format!("failed to query workspaces: {e}"))?;
+
+    let mut workspaces = Vec::new();
+    for row in rows {
+        workspaces.push(row.map_err(|e| format!("failed to read workspace row: {e}"))?);
+    }
+    Ok(workspaces)
+}
+
 #[tauri::command]
 pub async fn get_workspaces(db: State<'_, Db>) -> Result<Vec<Workspace>, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let mut stmt = guard
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM workspaces ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
-            ))
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-
-        let rows = stmt
-            .query_map([], row_to_workspace)
-            .map_err(|e| format!("failed to query workspaces: {e}"))?;
-
-        let mut workspaces = Vec::new();
-        for row in rows {
-            workspaces.push(row.map_err(|e| format!("failed to read workspace row: {e}"))?);
-        }
-        Ok(workspaces)
+        get_workspaces_from_conn(&guard)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn create_workspace(
-    app: AppHandle,
-    db: State<'_, Db>,
+/// Connection-level core behind [`create_workspace`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn create_workspace_in_conn(
+    conn: &rusqlite::Connection,
     input: NewWorkspace,
 ) -> Result<Workspace, String> {
     let name = input.name.trim().to_string();
@@ -407,25 +422,33 @@ pub async fn create_workspace(
     }
 
     let id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO workspaces (id, name, color, icon, sort_order)
+         VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT MAX(sort_order) FROM workspaces), 0) + 1)",
+        params![id, name, input.color, input.icon],
+    )
+    .map_err(|e| format!("failed to insert workspace: {e}"))?;
+
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {COLUMNS} FROM workspaces WHERE id = ?1"
+        ))
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_workspace)
+        .map_err(|e| format!("failed to read back workspace: {e}"))
+}
+
+#[tauri::command]
+pub async fn create_workspace(
+    app: AppHandle,
+    db: State<'_, Db>,
+    input: NewWorkspace,
+) -> Result<Workspace, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .execute(
-                "INSERT INTO workspaces (id, name, color, icon, sort_order)
-                 VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT MAX(sort_order) FROM workspaces), 0) + 1)",
-                params![id, name, input.color, input.icon],
-            )
-            .map_err(|e| format!("failed to insert workspace: {e}"))?;
-
-        let mut stmt = guard
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM workspaces WHERE id = ?1"
-            ))
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_workspace)
-            .map_err(|e| format!("failed to read back workspace: {e}"))
+        create_workspace_in_conn(&guard, input)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -440,11 +463,11 @@ pub async fn create_workspace(
     })
 }
 
-#[tauri::command]
-pub async fn update_workspace(
-    app: AppHandle,
-    db: State<'_, Db>,
-    id: String,
+/// Connection-level core behind [`update_workspace`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn update_workspace_in_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
     patch: WorkspacePatch,
 ) -> Result<Workspace, String> {
     if let Some(name) = &patch.name {
@@ -477,33 +500,41 @@ pub async fn update_workspace(
         values.push(SqlValue::Int(sort_order));
     }
 
-    let has_changes = !assignments.is_empty();
+    if !assignments.is_empty() {
+        let sql = format!(
+            "UPDATE workspaces SET {} WHERE id = ?",
+            assignments.join(", ")
+        );
+        values.push(SqlValue::Text(id.to_string()));
+
+        let rows = conn
+            .execute(sql.as_str(), params_from_iter(values))
+            .map_err(|e| format!("failed to update workspace: {e}"))?;
+
+        if rows == 0 {
+            return Err(format!("Workspace '{id}' not found"));
+        }
+    }
+
+    let mut stmt = conn
+        .prepare(&format!("SELECT {COLUMNS} FROM workspaces WHERE id = ?1"))
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_workspace)
+        .map_err(|e| format!("workspace not found: {e}"))
+}
+
+#[tauri::command]
+pub async fn update_workspace(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    patch: WorkspacePatch,
+) -> Result<Workspace, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-
-        if has_changes {
-            let sql = format!(
-                "UPDATE workspaces SET {} WHERE id = ?",
-                assignments.join(", ")
-            );
-            values.push(SqlValue::Text(id.clone()));
-
-            let rows = guard
-                .execute(sql.as_str(), params_from_iter(values))
-                .map_err(|e| format!("failed to update workspace: {e}"))?;
-
-            if rows == 0 {
-                return Err(format!("Workspace '{id}' not found"));
-            }
-        }
-
-        let mut stmt = guard
-            .prepare(&format!("SELECT {COLUMNS} FROM workspaces WHERE id = ?1"))
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_workspace)
-            .map_err(|e| format!("workspace not found: {e}"))
+        update_workspace_in_conn(&guard, &id, patch)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -518,24 +549,30 @@ pub async fn update_workspace(
     })
 }
 
+/// Connection-level core behind [`delete_workspace`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn delete_workspace_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    // Gathered before the delete: once the workspace is gone the cascade
+    // has already taken its resources and scripts with it.
+    let orphaned = workspace_cascade_ids(conn, id)?;
+
+    let rows = conn
+        .execute("DELETE FROM workspaces WHERE id = ?1", params![id])
+        .map_err(|e| format!("failed to delete workspace: {e}"))?;
+
+    if rows > 0 {
+        delete_vectors(conn, &orphaned)?;
+    }
+    Ok(rows > 0)
+}
+
 #[tauri::command]
 pub async fn delete_workspace(db: State<'_, Db>, id: String) -> Result<bool, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        // Gathered before the delete: once the workspace is gone the cascade
-        // has already taken its resources and scripts with it.
-        let orphaned = workspace_cascade_ids(&guard, &id)?;
-
-        let rows = guard
-            .execute("DELETE FROM workspaces WHERE id = ?1", params![id])
-            .map_err(|e| format!("failed to delete workspace: {e}"))?;
-
-        if rows > 0 {
-            delete_vectors(&guard, &orphaned)?;
-        }
-        Ok(rows > 0)
+        delete_workspace_in_conn(&guard, &id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -617,6 +654,50 @@ fn resource_suggestion_by_id(
     .map_err(|e| format!("failed to load suggestion: {e}"))
 }
 
+/// Connection-level keyword tier behind [`suggest_resources`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn suggest_resources_from_conn(
+    conn: &rusqlite::Connection,
+    term: &str,
+) -> Result<Vec<ResourceSuggestion>, String> {
+    let term = term.trim();
+    // Below two characters everything matches and nothing is a hint.
+    if term.chars().count() < 2 || term.len() > MAX_QUERY_CHARS {
+        return Ok(Vec::new());
+    }
+
+    let pattern = build_like_pattern(term);
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id, r.type, r.title, r.target_path, r.workspace_id, w.name
+             FROM resources r JOIN workspaces w ON w.id = r.workspace_id
+             WHERE r.title LIKE ?1 ESCAPE '\\' OR r.target_path LIKE ?1 ESCAPE '\\'
+             ORDER BY r.title COLLATE NOCASE ASC
+             LIMIT ?2",
+        )
+        .map_err(|e| format!("failed to prepare suggestion query: {e}"))?;
+
+    let rows = stmt
+        .query_map(params![pattern, SUGGESTION_LIMIT as i64], |row| {
+            Ok(ResourceSuggestion {
+                id: row.get(0)?,
+                resource_type: row.get(1)?,
+                title: row.get(2)?,
+                target_path: row.get(3)?,
+                workspace_id: row.get(4)?,
+                workspace_name: row.get(5)?,
+                match_kind: "keyword".to_string(),
+            })
+        })
+        .map_err(|e| format!("failed to query suggestions: {e}"))?;
+
+    let mut suggestions = Vec::new();
+    for row in rows {
+        suggestions.push(row.map_err(|e| format!("failed to read suggestion: {e}"))?);
+    }
+    Ok(suggestions)
+}
+
 /// Resources whose title or target resembles `term`, across every workspace.
 ///
 /// Searching every workspace rather than only the current one is the point: the
@@ -643,47 +724,14 @@ pub async fn suggest_resources(
         .as_deref()
         .is_some_and(crate::ai::is_model_downloaded);
 
-    let pattern = build_like_pattern(&term);
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
 
-        let mut suggestions: Vec<ResourceSuggestion> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-
         // Tier 1: keyword. Always available, and instant.
-        {
-            let mut stmt = guard
-                .prepare(
-                    "SELECT r.id, r.type, r.title, r.target_path, r.workspace_id, w.name
-                     FROM resources r JOIN workspaces w ON w.id = r.workspace_id
-                     WHERE r.title LIKE ?1 ESCAPE '\\' OR r.target_path LIKE ?1 ESCAPE '\\'
-                     ORDER BY r.title COLLATE NOCASE ASC
-                     LIMIT ?2",
-                )
-                .map_err(|e| format!("failed to prepare suggestion query: {e}"))?;
-
-            let rows = stmt
-                .query_map(params![pattern, SUGGESTION_LIMIT as i64], |row| {
-                    Ok(ResourceSuggestion {
-                        id: row.get(0)?,
-                        resource_type: row.get(1)?,
-                        title: row.get(2)?,
-                        target_path: row.get(3)?,
-                        workspace_id: row.get(4)?,
-                        workspace_name: row.get(5)?,
-                        match_kind: "keyword".to_string(),
-                    })
-                })
-                .map_err(|e| format!("failed to query suggestions: {e}"))?;
-
-            for row in rows {
-                let suggestion = row.map_err(|e| format!("failed to read suggestion: {e}"))?;
-                seen.insert(suggestion.id.clone());
-                suggestions.push(suggestion);
-            }
-        }
+        let mut suggestions = suggest_resources_from_conn(&guard, &term)?;
+        let mut seen: HashSet<String> = suggestions.iter().map(|s| s.id.clone()).collect();
 
         // Tier 2: semantic. Catches the cases keyword search cannot — "AWS docs"
         // against "Amazon Web Services documentation".
@@ -723,6 +771,48 @@ pub async fn suggest_resources(
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
+/// Connection-level core behind [`find_resource_by_target`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn find_resource_by_target_in_conn(
+    conn: &rusqlite::Connection,
+    resource_type: &str,
+    target: &str,
+) -> Result<Option<ResourceSuggestion>, String> {
+    use rusqlite::OptionalExtension;
+
+    let resource_type = resource_type.trim().to_lowercase();
+    let normalised = match normalize_target_path(&resource_type, target) {
+        Ok(value) => value,
+        // An unnormalisable target cannot match anything stored; the real error
+        // belongs to the save attempt, not to a background duplicate check.
+        Err(_) => return Ok(None),
+    };
+    if normalised.is_empty() {
+        return Ok(None);
+    }
+
+    conn.query_row(
+        "SELECT r.id, r.type, r.title, r.target_path, r.workspace_id, w.name
+         FROM resources r JOIN workspaces w ON w.id = r.workspace_id
+         WHERE r.target_path = ?1 COLLATE NOCASE
+         LIMIT 1",
+        params![normalised],
+        |row| {
+            Ok(ResourceSuggestion {
+                id: row.get(0)?,
+                resource_type: row.get(1)?,
+                title: row.get(2)?,
+                target_path: row.get(3)?,
+                workspace_id: row.get(4)?,
+                workspace_name: row.get(5)?,
+                match_kind: "exact".to_string(),
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| format!("failed to check for a duplicate: {e}"))
+}
+
 /// The resource that already points at `target`, if any.
 ///
 /// Distinct from [`suggest_resources`] because an exact duplicate is a different
@@ -735,42 +825,10 @@ pub async fn find_resource_by_target(
     resource_type: String,
     target: String,
 ) -> Result<Option<ResourceSuggestion>, String> {
-    let resource_type = resource_type.trim().to_lowercase();
-    let normalised = match normalize_target_path(&resource_type, &target) {
-        Ok(value) => value,
-        // An unnormalisable target cannot match anything stored; the real error
-        // belongs to the save attempt, not to a background duplicate check.
-        Err(_) => return Ok(None),
-    };
-    if normalised.is_empty() {
-        return Ok(None);
-    }
-
     let conn = db.0.clone();
     spawn_blocking(move || {
-        use rusqlite::OptionalExtension;
         let guard = lock_db(&conn)?;
-        guard
-            .query_row(
-                "SELECT r.id, r.type, r.title, r.target_path, r.workspace_id, w.name
-                 FROM resources r JOIN workspaces w ON w.id = r.workspace_id
-                 WHERE r.target_path = ?1 COLLATE NOCASE
-                 LIMIT 1",
-                params![normalised],
-                |row| {
-                    Ok(ResourceSuggestion {
-                        id: row.get(0)?,
-                        resource_type: row.get(1)?,
-                        title: row.get(2)?,
-                        target_path: row.get(3)?,
-                        workspace_id: row.get(4)?,
-                        workspace_name: row.get(5)?,
-                        match_kind: "exact".to_string(),
-                    })
-                },
-            )
-            .optional()
-            .map_err(|e| format!("failed to check for a duplicate: {e}"))
+        find_resource_by_target_in_conn(&guard, &resource_type, &target)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -780,8 +838,9 @@ pub async fn find_resource_by_target(
 
 /// The stored spotlight accelerator, or the default when nothing is stored.
 /// Used at startup and as the rollback target when a new one cannot be
-/// registered.
-pub(crate) fn stored_spotlight_shortcut(conn: &rusqlite::Connection) -> String {
+/// registered. Pinned by `tests/commands_contract.rs`; keep re-exported from
+/// `commands`.
+pub fn stored_spotlight_shortcut(conn: &rusqlite::Connection) -> String {
     use rusqlite::OptionalExtension;
 
     conn.query_row(
@@ -927,16 +986,41 @@ fn apply_manual_order(
     Ok(())
 }
 
+/// Connection-level core behind [`reorder_workspaces`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn reorder_workspaces_in_conn(
+    conn: &mut rusqlite::Connection,
+    ids: &[String],
+) -> Result<(), String> {
+    apply_manual_order(conn, "workspaces", "1 = 1", None, ids)
+}
+
 /// Persists a drag-and-drop reorder of the workspace sidebar.
 #[tauri::command]
 pub async fn reorder_workspaces(db: State<'_, Db>, ids: Vec<String>) -> Result<(), String> {
     let conn = db.0.clone();
     spawn_blocking(move || {
         let mut guard = lock_db(&conn)?;
-        apply_manual_order(&mut guard, "workspaces", "1 = 1", None, &ids)
+        reorder_workspaces_in_conn(&mut guard, &ids)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Connection-level core behind [`reorder_resources`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn reorder_resources_in_conn(
+    conn: &mut rusqlite::Connection,
+    workspace_id: &str,
+    ids: &[String],
+) -> Result<(), String> {
+    apply_manual_order(
+        conn,
+        "resources",
+        "workspace_id = ?1",
+        Some(workspace_id),
+        ids,
+    )
 }
 
 /// Persists a drag-and-drop reorder of one workspace's resources.
@@ -949,16 +1033,35 @@ pub async fn reorder_resources(
     let conn = db.0.clone();
     spawn_blocking(move || {
         let mut guard = lock_db(&conn)?;
-        apply_manual_order(
-            &mut guard,
-            "resources",
-            "workspace_id = ?1",
-            Some(&workspace_id),
-            &ids,
-        )
+        reorder_resources_in_conn(&mut guard, &workspace_id, &ids)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Connection-level core behind [`reorder_scripts`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn reorder_scripts_in_conn(
+    conn: &mut rusqlite::Connection,
+    workspace_id: Option<&str>,
+    ids: &[String],
+) -> Result<(), String> {
+    match workspace_id {
+        Some(ws) => apply_manual_order(
+            conn,
+            "automation_scripts",
+            "workspace_id = ?1",
+            Some(ws),
+            ids,
+        ),
+        None => apply_manual_order(
+            conn,
+            "automation_scripts",
+            "workspace_id IS NULL",
+            None,
+            ids,
+        ),
+    }
 }
 
 /// Persists a drag-and-drop reorder of a script list. `workspace_id` is None for
@@ -972,22 +1075,7 @@ pub async fn reorder_scripts(
     let conn = db.0.clone();
     spawn_blocking(move || {
         let mut guard = lock_db(&conn)?;
-        match workspace_id.as_deref() {
-            Some(ws) => apply_manual_order(
-                &mut guard,
-                "automation_scripts",
-                "workspace_id = ?1",
-                Some(ws),
-                &ids,
-            ),
-            None => apply_manual_order(
-                &mut guard,
-                "automation_scripts",
-                "workspace_id IS NULL",
-                None,
-                &ids,
-            ),
-        }
+        reorder_scripts_in_conn(&mut guard, workspace_id.as_deref(), &ids)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1094,6 +1182,30 @@ fn validate_resource_fields(
     }
     Ok(())
 }
+/// Connection-level core behind [`get_resources`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_resources_from_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+) -> Result<Vec<Resource>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {RESOURCE_COLUMNS} FROM resources WHERE workspace_id = ?1
+             ORDER BY sort_order ASC, created_at ASC, rowid ASC"
+        ))
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+
+    let rows = stmt
+        .query_map(params![workspace_id], row_to_resource)
+        .map_err(|e| format!("failed to query resources: {e}"))?;
+
+    let mut resources = Vec::new();
+    for row in rows {
+        resources.push(row.map_err(|e| format!("failed to read resource row: {e}"))?);
+    }
+    Ok(resources)
+}
+
 #[tauri::command]
 pub async fn get_resources(
     db: State<'_, Db>,
@@ -1103,31 +1215,16 @@ pub async fn get_resources(
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let mut stmt = guard
-            .prepare(&format!(
-                "SELECT {RESOURCE_COLUMNS} FROM resources WHERE workspace_id = ?1
-                 ORDER BY sort_order ASC, created_at ASC, rowid ASC"
-            ))
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-
-        let rows = stmt
-            .query_map(params![workspace_id], row_to_resource)
-            .map_err(|e| format!("failed to query resources: {e}"))?;
-
-        let mut resources = Vec::new();
-        for row in rows {
-            resources.push(row.map_err(|e| format!("failed to read resource row: {e}"))?);
-        }
-        Ok(resources)
+        get_resources_from_conn(&guard, &workspace_id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn create_resource(
-    app: AppHandle,
-    db: State<'_, Db>,
+/// Connection-level core behind [`create_resource`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn create_resource_in_conn(
+    conn: &rusqlite::Connection,
     input: NewResource,
 ) -> Result<Resource, String> {
     let resource_type = input.resource_type.trim().to_lowercase();
@@ -1145,51 +1242,60 @@ pub async fn create_resource(
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(String::from);
+
+    conn.execute(
+        "INSERT INTO resources (
+            id, workspace_id, type, title, target_path,
+            preferred_app, profile_name, sort_order
+        )
+        VALUES (
+            ?1, ?2, ?3, ?4, ?5,
+            ?6, ?7,
+            COALESCE(
+                (SELECT MAX(sort_order) FROM resources WHERE workspace_id = ?8), 0
+            ) + 1
+        )",
+        params![
+            id,
+            input.workspace_id,
+            resource_type,
+            input.title.trim(),
+            target_path,
+            preferred_app,
+            profile_name,
+            input.workspace_id
+        ],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("FOREIGN KEY constraint failed") {
+            "Workspace does not exist".to_string()
+        } else if e.to_string().contains("CHECK constraint failed") {
+            "Invalid resource type".to_string()
+        } else {
+            format!("failed to insert resource: {e}")
+        }
+    })?;
+
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {RESOURCE_COLUMNS} FROM resources WHERE id = ?1"
+        ))
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_resource)
+        .map_err(|e| format!("failed to read back resource: {e}"))
+}
+
+#[tauri::command]
+pub async fn create_resource(
+    app: AppHandle,
+    db: State<'_, Db>,
+    input: NewResource,
+) -> Result<Resource, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .execute(
-                "INSERT INTO resources (
-                    id, workspace_id, type, title, target_path,
-                    preferred_app, profile_name, sort_order
-                )
-                VALUES (
-                    ?1, ?2, ?3, ?4, ?5,
-                    ?6, ?7,
-                    COALESCE(
-                        (SELECT MAX(sort_order) FROM resources WHERE workspace_id = ?8), 0
-                    ) + 1
-                )",
-                params![
-                    id,
-                    input.workspace_id,
-                    resource_type,
-                    input.title.trim(),
-                    target_path,
-                    preferred_app,
-                    profile_name,
-                    input.workspace_id
-                ],
-            )
-            .map_err(|e| {
-                if e.to_string().contains("FOREIGN KEY constraint failed") {
-                    "Workspace does not exist".to_string()
-                } else if e.to_string().contains("CHECK constraint failed") {
-                    "Invalid resource type".to_string()
-                } else {
-                    format!("failed to insert resource: {e}")
-                }
-            })?;
-
-        let mut stmt = guard
-            .prepare(&format!(
-                "SELECT {RESOURCE_COLUMNS} FROM resources WHERE id = ?1"
-            ))
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_resource)
-            .map_err(|e| format!("failed to read back resource: {e}"))
+        create_resource_in_conn(&guard, input)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1202,6 +1308,100 @@ pub async fn create_resource(
             resource_index_text(&resource.title, &resource.target_path),
         );
     })
+}
+
+/// Connection-level core behind [`update_resource`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn update_resource_in_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+    patch: ResourcePatch,
+) -> Result<Resource, String> {
+    let has_changes = patch.title.is_some()
+        || patch.target_path.is_some()
+        || patch.resource_type.is_some()
+        || patch.preferred_app.is_some()
+        || patch.profile_name.is_some();
+
+    let current: Resource = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {RESOURCE_COLUMNS} FROM resources WHERE id = ?1"
+            ))
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        stmt.query_row(params![id], row_to_resource)
+            .map_err(|_| format!("Resource '{id}' not found"))?
+    };
+
+    if has_changes {
+        let merged_type = patch
+            .resource_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase)
+            .unwrap_or(current.resource_type.clone());
+        let merged_title = patch.title.as_deref().unwrap_or(&current.title);
+        let merged_target = patch.target_path.as_deref().unwrap_or(&current.target_path);
+        let merged_app = patch
+            .preferred_app
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase)
+            .unwrap_or(current.preferred_app.clone());
+
+        let merged_target = normalize_target_path(&merged_type, merged_target)?;
+        validate_resource_fields(&merged_type, merged_title, &merged_target, &merged_app)?;
+
+        let mut assignments: Vec<&str> = Vec::new();
+        let mut values: Vec<SqlValue> = Vec::new();
+
+        if let Some(title) = &patch.title {
+            assignments.push("title = ?");
+            values.push(SqlValue::Text(title.trim().to_string()));
+        }
+        if patch.target_path.is_some() {
+            assignments.push("target_path = ?");
+            // The normalised value, not the raw patch: otherwise editing a
+            // resource would store the bare path the scheme check rejects.
+            values.push(SqlValue::Text(merged_target.clone()));
+        }
+        if let Some(t) = &patch.resource_type {
+            assignments.push("type = ?");
+            values.push(SqlValue::Text(t.trim().to_lowercase()));
+        }
+        if let Some(app) = &patch.preferred_app {
+            assignments.push("preferred_app = ?");
+            values.push(SqlValue::Text(app.trim().to_lowercase()));
+        }
+        if let Some(profile) = &patch.profile_name {
+            assignments.push("profile_name = ?");
+            let trimmed = profile.trim();
+            values.push(if trimmed.is_empty() {
+                SqlValue::Null
+            } else {
+                SqlValue::Text(trimmed.to_string())
+            });
+        }
+
+        let sql = format!(
+            "UPDATE resources SET {} WHERE id = ?",
+            assignments.join(", ")
+        );
+        values.push(SqlValue::Text(id.to_string()));
+
+        conn.execute(sql.as_str(), params_from_iter(values))
+            .map_err(|e| format!("failed to update resource: {e}"))?;
+    }
+
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {RESOURCE_COLUMNS} FROM resources WHERE id = ?1"
+        ))
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_resource)
+        .map_err(|e| format!("resource not found: {e}"))
 }
 
 #[tauri::command]
@@ -1211,97 +1411,11 @@ pub async fn update_resource(
     id: String,
     patch: ResourcePatch,
 ) -> Result<Resource, String> {
-    let has_changes = patch.title.is_some()
-        || patch.target_path.is_some()
-        || patch.resource_type.is_some()
-        || patch.preferred_app.is_some()
-        || patch.profile_name.is_some();
-
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-
-        let current: Resource = {
-            let mut stmt = guard
-                .prepare(&format!(
-                    "SELECT {RESOURCE_COLUMNS} FROM resources WHERE id = ?1"
-                ))
-                .map_err(|e| format!("failed to prepare query: {e}"))?;
-            stmt.query_row(params![id], row_to_resource)
-                .map_err(|_| format!("Resource '{id}' not found"))?
-        };
-
-        if has_changes {
-            let merged_type = patch
-                .resource_type
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_lowercase)
-                .unwrap_or(current.resource_type.clone());
-            let merged_title = patch.title.as_deref().unwrap_or(&current.title);
-            let merged_target = patch.target_path.as_deref().unwrap_or(&current.target_path);
-            let merged_app = patch
-                .preferred_app
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_lowercase)
-                .unwrap_or(current.preferred_app.clone());
-
-            let merged_target = normalize_target_path(&merged_type, merged_target)?;
-            validate_resource_fields(&merged_type, merged_title, &merged_target, &merged_app)?;
-
-            let mut assignments: Vec<&str> = Vec::new();
-            let mut values: Vec<SqlValue> = Vec::new();
-
-            if let Some(title) = &patch.title {
-                assignments.push("title = ?");
-                values.push(SqlValue::Text(title.trim().to_string()));
-            }
-            if patch.target_path.is_some() {
-                assignments.push("target_path = ?");
-                // The normalised value, not the raw patch: otherwise editing a
-                // resource would store the bare path the scheme check rejects.
-                values.push(SqlValue::Text(merged_target.clone()));
-            }
-            if let Some(t) = &patch.resource_type {
-                assignments.push("type = ?");
-                values.push(SqlValue::Text(t.trim().to_lowercase()));
-            }
-            if let Some(app) = &patch.preferred_app {
-                assignments.push("preferred_app = ?");
-                values.push(SqlValue::Text(app.trim().to_lowercase()));
-            }
-            if let Some(profile) = &patch.profile_name {
-                assignments.push("profile_name = ?");
-                let trimmed = profile.trim();
-                values.push(if trimmed.is_empty() {
-                    SqlValue::Null
-                } else {
-                    SqlValue::Text(trimmed.to_string())
-                });
-            }
-
-            let sql = format!(
-                "UPDATE resources SET {} WHERE id = ?",
-                assignments.join(", ")
-            );
-            values.push(SqlValue::Text(id.clone()));
-
-            guard
-                .execute(sql.as_str(), params_from_iter(values))
-                .map_err(|e| format!("failed to update resource: {e}"))?;
-        }
-
-        let mut stmt = guard
-            .prepare(&format!(
-                "SELECT {RESOURCE_COLUMNS} FROM resources WHERE id = ?1"
-            ))
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_resource)
-            .map_err(|e| format!("resource not found: {e}"))
+        update_resource_in_conn(&guard, &id, patch)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1316,20 +1430,26 @@ pub async fn update_resource(
     })
 }
 
+/// Connection-level core behind [`delete_resource`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn delete_resource_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    let rows = conn
+        .execute("DELETE FROM resources WHERE id = ?1", params![id])
+        .map_err(|e| format!("failed to delete resource: {e}"))?;
+
+    if rows > 0 {
+        delete_vectors(conn, &[id.to_string()])?;
+    }
+    Ok(rows > 0)
+}
+
 #[tauri::command]
 pub async fn delete_resource(db: State<'_, Db>, id: String) -> Result<bool, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let rows = guard
-            .execute("DELETE FROM resources WHERE id = ?1", params![id])
-            .map_err(|e| format!("failed to delete resource: {e}"))?;
-
-        if rows > 0 {
-            delete_vectors(&guard, std::slice::from_ref(&id))?;
-        }
-        Ok(rows > 0)
+        delete_resource_in_conn(&guard, &id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1540,6 +1660,43 @@ fn validate_script_fields(
     Ok(())
 }
 
+/// Connection-level core behind [`get_scripts`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_scripts_from_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: Option<&str>,
+) -> Result<Vec<AutomationScript>, String> {
+    let (sql, param): (String, Vec<SqlValue>) = match workspace_id {
+        Some(ws_id) => (
+            format!(
+                "SELECT {SCRIPT_COLUMNS} FROM automation_scripts
+                 WHERE workspace_id = ?1 ORDER BY sort_order ASC, created_at ASC, rowid ASC"
+            ),
+            vec![SqlValue::Text(ws_id.to_string())],
+        ),
+        None => (
+            "SELECT id, workspace_id, title, script_type, script_content, sort_order, created_at
+             FROM automation_scripts WHERE workspace_id IS NULL
+             ORDER BY sort_order ASC, created_at ASC, rowid ASC"
+                .to_string(),
+            Vec::new(),
+        ),
+    };
+
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    let rows = stmt
+        .query_map(params_from_iter(param), row_to_script)
+        .map_err(|e| format!("failed to query scripts: {e}"))?;
+
+    let mut scripts = Vec::new();
+    for row in rows {
+        scripts.push(row.map_err(|e| format!("failed to read script row: {e}"))?);
+    }
+    Ok(scripts)
+}
+
 #[tauri::command]
 pub async fn get_scripts(
     db: State<'_, Db>,
@@ -1549,41 +1706,16 @@ pub async fn get_scripts(
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let (sql, param): (&str, Vec<SqlValue>) = match workspace_id.as_deref() {
-            Some(ws_id) => (
-                &format!("SELECT {SCRIPT_COLUMNS} FROM automation_scripts
-                          WHERE workspace_id = ?1 ORDER BY sort_order ASC, created_at ASC, rowid ASC"),
-                vec![SqlValue::Text(ws_id.to_string())],
-            ),
-            None => (
-                "SELECT id, workspace_id, title, script_type, script_content, sort_order, created_at
-                 FROM automation_scripts WHERE workspace_id IS NULL
-                 ORDER BY sort_order ASC, created_at ASC, rowid ASC",
-                Vec::new(),
-            ),
-        };
-
-        let mut stmt = guard
-            .prepare(sql)
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        let rows = stmt
-            .query_map(params_from_iter(param), row_to_script)
-            .map_err(|e| format!("failed to query scripts: {e}"))?;
-
-        let mut scripts = Vec::new();
-        for row in rows {
-            scripts.push(row.map_err(|e| format!("failed to read script row: {e}"))?);
-        }
-        Ok(scripts)
+        get_scripts_from_conn(&guard, workspace_id.as_deref())
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn create_script(
-    app: AppHandle,
-    db: State<'_, Db>,
+/// Connection-level core behind [`create_script`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn create_script_in_conn(
+    conn: &rusqlite::Connection,
     input: NewScript,
 ) -> Result<AutomationScript, String> {
     let script_type = input.script_type.trim().to_lowercase();
@@ -1596,46 +1728,55 @@ pub async fn create_script(
         .filter(|w| !w.is_empty())
         .map(String::from);
     let id = uuid::Uuid::new_v4().to_string();
+
+    conn.execute(
+        "INSERT INTO automation_scripts (
+            id, workspace_id, title, script_type, script_content, sort_order
+        )
+        VALUES (
+            ?1, ?2, ?3, ?4, ?5,
+            COALESCE((
+                SELECT MAX(sort_order) FROM automation_scripts
+                WHERE workspace_id IS ?6
+            ), 0) + 1
+        )",
+        params![
+            id,
+            workspace_id,
+            input.title.trim(),
+            script_type,
+            input.script_content,
+            workspace_id
+        ],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("FOREIGN KEY constraint failed") {
+            "Workspace does not exist".to_string()
+        } else if e.to_string().contains("CHECK constraint failed") {
+            "Invalid script type".to_string()
+        } else {
+            format!("failed to insert script: {e}")
+        }
+    })?;
+
+    let mut stmt = conn
+        .prepare("SELECT id, workspace_id, title, script_type, script_content, sort_order, created_at FROM automation_scripts WHERE id = ?1")
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_script)
+        .map_err(|e| format!("failed to read back script: {e}"))
+}
+
+#[tauri::command]
+pub async fn create_script(
+    app: AppHandle,
+    db: State<'_, Db>,
+    input: NewScript,
+) -> Result<AutomationScript, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .execute(
-                "INSERT INTO automation_scripts (
-                    id, workspace_id, title, script_type, script_content, sort_order
-                )
-                VALUES (
-                    ?1, ?2, ?3, ?4, ?5,
-                    COALESCE((
-                        SELECT MAX(sort_order) FROM automation_scripts
-                        WHERE workspace_id IS ?6
-                    ), 0) + 1
-                )",
-                params![
-                    id,
-                    workspace_id,
-                    input.title.trim(),
-                    script_type,
-                    input.script_content,
-                    workspace_id
-                ],
-            )
-            .map_err(|e| {
-                if e.to_string().contains("FOREIGN KEY constraint failed") {
-                    "Workspace does not exist".to_string()
-                } else if e.to_string().contains("CHECK constraint failed") {
-                    "Invalid script type".to_string()
-                } else {
-                    format!("failed to insert script: {e}")
-                }
-            })?;
-
-        let mut stmt = guard
-            .prepare("SELECT id, workspace_id, title, script_type, script_content, sort_order, created_at FROM automation_scripts WHERE id = ?1")
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_script)
-            .map_err(|e| format!("failed to read back script: {e}"))
+        create_script_in_conn(&guard, input)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1650,11 +1791,11 @@ pub async fn create_script(
     })
 }
 
-#[tauri::command]
-pub async fn update_script(
-    app: AppHandle,
-    db: State<'_, Db>,
-    id: String,
+/// Connection-level core behind [`update_script`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn update_script_in_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
     patch: ScriptPatch,
 ) -> Result<AutomationScript, String> {
     if let Some(script_type) = &patch.script_type {
@@ -1684,50 +1825,58 @@ pub async fn update_script(
         values.push(SqlValue::Text(content.clone()));
     }
 
-    let has_changes = !assignments.is_empty();
+    if !assignments.is_empty() {
+        if let Some(title) = &patch.title {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                return Err("Script title cannot be empty".into());
+            }
+            if trimmed.len() > 120 {
+                return Err("Script title is too long (max 120 characters)".into());
+            }
+        }
+        if let Some(content) = &patch.script_content {
+            if content.trim().is_empty() {
+                return Err("Script content cannot be empty".into());
+            }
+            if content.len() > MAX_SCRIPT_BYTES {
+                return Err("Script is too large (max 128 KB)".into());
+            }
+        }
+
+        let sql = format!(
+            "UPDATE automation_scripts SET {} WHERE id = ?",
+            assignments.join(", ")
+        );
+        values.push(SqlValue::Text(id.to_string()));
+
+        let rows = conn
+            .execute(sql.as_str(), params_from_iter(values))
+            .map_err(|e| format!("failed to update script: {e}"))?;
+        if rows == 0 {
+            return Err(format!("Script '{id}' not found"));
+        }
+    }
+
+    let mut stmt = conn
+        .prepare("SELECT id, workspace_id, title, script_type, script_content, sort_order, created_at FROM automation_scripts WHERE id = ?1")
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_script)
+        .map_err(|e| format!("script not found: {e}"))
+}
+
+#[tauri::command]
+pub async fn update_script(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    patch: ScriptPatch,
+) -> Result<AutomationScript, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-
-        if has_changes {
-            if let Some(title) = &patch.title {
-                let trimmed = title.trim();
-                if trimmed.is_empty() {
-                    return Err("Script title cannot be empty".into());
-                }
-                if trimmed.len() > 120 {
-                    return Err("Script title is too long (max 120 characters)".into());
-                }
-            }
-            if let Some(content) = &patch.script_content {
-                if content.trim().is_empty() {
-                    return Err("Script content cannot be empty".into());
-                }
-                if content.len() > MAX_SCRIPT_BYTES {
-                    return Err("Script is too large (max 128 KB)".into());
-                }
-            }
-
-            let sql = format!(
-                "UPDATE automation_scripts SET {} WHERE id = ?",
-                assignments.join(", ")
-            );
-            values.push(SqlValue::Text(id.clone()));
-
-            let rows = guard
-                .execute(sql.as_str(), params_from_iter(values))
-                .map_err(|e| format!("failed to update script: {e}"))?;
-            if rows == 0 {
-                return Err(format!("Script '{id}' not found"));
-            }
-        }
-
-        let mut stmt = guard
-            .prepare("SELECT id, workspace_id, title, script_type, script_content, sort_order, created_at FROM automation_scripts WHERE id = ?1")
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_script)
-            .map_err(|e| format!("script not found: {e}"))
+        update_script_in_conn(&guard, &id, patch)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1742,20 +1891,26 @@ pub async fn update_script(
     })
 }
 
+/// Connection-level core behind [`delete_script`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn delete_script_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    let rows = conn
+        .execute("DELETE FROM automation_scripts WHERE id = ?1", params![id])
+        .map_err(|e| format!("failed to delete script: {e}"))?;
+
+    if rows > 0 {
+        delete_vectors(conn, &[id.to_string()])?;
+    }
+    Ok(rows > 0)
+}
+
 #[tauri::command]
 pub async fn delete_script(db: State<'_, Db>, id: String) -> Result<bool, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let rows = guard
-            .execute("DELETE FROM automation_scripts WHERE id = ?1", params![id])
-            .map_err(|e| format!("failed to delete script: {e}"))?;
-
-        if rows > 0 {
-            delete_vectors(&guard, std::slice::from_ref(&id))?;
-        }
-        Ok(rows > 0)
+        delete_script_in_conn(&guard, &id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1964,8 +2119,12 @@ pub async fn execute_script(db: State<'_, Db>, id: String) -> Result<String, Str
     result
 }
 
-#[tauri::command]
-pub async fn log_timer_session(db: State<'_, Db>, input: NewTimerLog) -> Result<TimerLog, String> {
+/// Connection-level core behind [`log_timer_session`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn log_timer_session_in_conn(
+    conn: &rusqlite::Connection,
+    input: NewTimerLog,
+) -> Result<TimerLog, String> {
     if input.duration_seconds <= 0 {
         return Err("Timer duration must be positive".into());
     }
@@ -1980,47 +2139,51 @@ pub async fn log_timer_session(db: State<'_, Db>, input: NewTimerLog) -> Result<
     }
 
     let id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO timer_logs (id, workspace_id, duration_seconds, session_type, started_at)
+         VALUES (?1, ?2, ?3, ?4, datetime('now', '-' || ?5 || ' seconds'))",
+        params![
+            id,
+            input.workspace_id,
+            input.duration_seconds,
+            session_type,
+            input.duration_seconds
+        ],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("FOREIGN KEY constraint failed") {
+            "Workspace does not exist".to_string()
+        } else {
+            format!("failed to insert timer log: {e}")
+        }
+    })?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, duration_seconds, session_type, started_at, ended_at
+             FROM timer_logs WHERE id = ?1",
+        )
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], |row| {
+        Ok(TimerLog {
+            id: row.get(0)?,
+            workspace_id: row.get(1)?,
+            duration_seconds: row.get(2)?,
+            session_type: row.get(3)?,
+            started_at: row.get(4)?,
+            ended_at: row.get(5)?,
+        })
+    })
+    .map_err(|e| format!("failed to read back timer log: {e}"))
+}
+
+#[tauri::command]
+pub async fn log_timer_session(db: State<'_, Db>, input: NewTimerLog) -> Result<TimerLog, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .execute(
-                "INSERT INTO timer_logs (id, workspace_id, duration_seconds, session_type, started_at)
-                 VALUES (?1, ?2, ?3, ?4, datetime('now', '-' || ?5 || ' seconds'))",
-                params![
-                    id,
-                    input.workspace_id,
-                    input.duration_seconds,
-                    session_type,
-                    input.duration_seconds
-                ],
-            )
-            .map_err(|e| {
-                if e.to_string().contains("FOREIGN KEY constraint failed") {
-                    "Workspace does not exist".to_string()
-                } else {
-                    format!("failed to insert timer log: {e}")
-                }
-            })?;
-
-        let mut stmt = guard
-            .prepare(
-                "SELECT id, workspace_id, duration_seconds, session_type, started_at, ended_at
-                 FROM timer_logs WHERE id = ?1",
-            )
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], |row| {
-            Ok(TimerLog {
-                id: row.get(0)?,
-                workspace_id: row.get(1)?,
-                duration_seconds: row.get(2)?,
-                session_type: row.get(3)?,
-                started_at: row.get(4)?,
-                ended_at: row.get(5)?,
-            })
-        })
-        .map_err(|e| format!("failed to read back timer log: {e}"))
+        log_timer_session_in_conn(&guard, input)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -2040,6 +2203,18 @@ const WORKSPACE_TIME_SQL: &str = "
       AND CAST(strftime('%s', started_at) AS INTEGER) >
           COALESCE((SELECT timer_reset_at FROM workspaces WHERE id = ?1), 0)";
 
+/// Connection-level core behind [`get_workspace_time`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_workspace_time_from_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+) -> Result<i64, String> {
+    conn.query_row(WORKSPACE_TIME_SQL, params![workspace_id], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map_err(|e| format!("failed to total workspace time: {e}"))
+}
+
 /// Total logged seconds for a workspace since its last "Total time" reset.
 #[tauri::command]
 pub async fn get_workspace_time(db: State<'_, Db>, workspace_id: String) -> Result<i64, String> {
@@ -2047,11 +2222,7 @@ pub async fn get_workspace_time(db: State<'_, Db>, workspace_id: String) -> Resu
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .query_row(WORKSPACE_TIME_SQL, params![workspace_id], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(|e| format!("failed to total workspace time: {e}"))
+        get_workspace_time_from_conn(&guard, &workspace_id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -2077,6 +2248,29 @@ const ALL_WORKSPACE_TIMES_SQL: &str = "
          COALESCE(w.timer_reset_at, 0)
     GROUP BY w.id";
 
+/// Connection-level core behind [`get_all_workspace_times`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_all_workspace_times_from_conn(
+    conn: &rusqlite::Connection,
+) -> Result<HashMap<String, i64>, String> {
+    let mut stmt = conn
+        .prepare(ALL_WORKSPACE_TIMES_SQL)
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|e| format!("failed to total workspace times: {e}"))?;
+
+    let mut totals = HashMap::new();
+    for row in rows {
+        let (id, seconds) = row.map_err(|e| format!("failed to read total row: {e}"))?;
+        totals.insert(id, seconds);
+    }
+    Ok(totals)
+}
+
 /// Total logged seconds for every workspace, each since its own reset marker.
 #[tauri::command]
 pub async fn get_all_workspace_times(db: State<'_, Db>) -> Result<HashMap<String, i64>, String> {
@@ -2084,25 +2278,32 @@ pub async fn get_all_workspace_times(db: State<'_, Db>) -> Result<HashMap<String
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let mut stmt = guard
-            .prepare(ALL_WORKSPACE_TIMES_SQL)
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(|e| format!("failed to total workspace times: {e}"))?;
-
-        let mut totals = HashMap::new();
-        for row in rows {
-            let (id, seconds) = row.map_err(|e| format!("failed to read total row: {e}"))?;
-            totals.insert(id, seconds);
-        }
-        Ok(totals)
+        get_all_workspace_times_from_conn(&guard)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Connection-level core behind [`reset_workspace_time`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn reset_workspace_time_in_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+) -> Result<(), String> {
+    let rows = conn
+        .execute(
+            "UPDATE workspaces
+             SET timer_reset_at = CAST(strftime('%s', 'now') AS INTEGER)
+             WHERE id = ?1",
+            params![workspace_id],
+        )
+        .map_err(|e| format!("failed to reset workspace time: {e}"))?;
+
+    if rows == 0 {
+        return Err(format!("Workspace '{workspace_id}' not found"));
+    }
+    log::info!("Accumulated time reset for workspace '{workspace_id}'");
+    Ok(())
 }
 
 /// Zeroes a workspace's accumulated time by moving its reset marker to now.
@@ -2113,20 +2314,7 @@ pub async fn reset_workspace_time(db: State<'_, Db>, workspace_id: String) -> Re
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let rows = guard
-            .execute(
-                "UPDATE workspaces
-                 SET timer_reset_at = CAST(strftime('%s', 'now') AS INTEGER)
-                 WHERE id = ?1",
-                params![workspace_id],
-            )
-            .map_err(|e| format!("failed to reset workspace time: {e}"))?;
-
-        if rows == 0 {
-            return Err(format!("Workspace '{workspace_id}' not found"));
-        }
-        log::info!("Accumulated time reset for workspace '{workspace_id}'");
-        Ok(())
+        reset_workspace_time_in_conn(&guard, &workspace_id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -2431,6 +2619,69 @@ async fn semantic_search(
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
+/// Connection-level scoped keyword search core behind [`search_all`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn search_keyword_in_conn(
+    conn: &rusqlite::Connection,
+    query: &str,
+) -> Result<Vec<SearchResult>, String> {
+    let (scope, term) = parse_search_scope(query);
+    if term.is_empty() && matches!(scope, SearchScope::All | SearchScope::Semantic) {
+        return Ok(Vec::new());
+    }
+    if term.len() > MAX_QUERY_CHARS {
+        return Err("Search query is too long".into());
+    }
+    if scope == SearchScope::Semantic {
+        return Ok(vec![ai_not_ready_notice()]);
+    }
+
+    let pattern = build_like_pattern(&term);
+    let mut arms: Vec<&str> = Vec::new();
+    match scope {
+        SearchScope::All => {
+            arms.push(SEARCH_ARM_WORKSPACES);
+            arms.push(SEARCH_ARM_LINKS);
+            arms.push(SEARCH_ARM_FOLDERS);
+            arms.push(SEARCH_ARM_SCRIPTS);
+        }
+        SearchScope::Workspaces => arms.push(SEARCH_ARM_WORKSPACES),
+        SearchScope::Links => arms.push(SEARCH_ARM_LINKS),
+        SearchScope::Folders => arms.push(SEARCH_ARM_FOLDERS),
+        SearchScope::Scripts => arms.push(SEARCH_ARM_SCRIPTS),
+        SearchScope::Semantic => unreachable!("semantic scope returns earlier"),
+    }
+
+    let sql = format!(
+        "SELECT kind, id, title, subtitle, action FROM ({})
+         ORDER BY title COLLATE NOCASE ASC
+         LIMIT ?2",
+        arms.join(" UNION ALL ")
+    );
+
+    let mut stmt = conn
+        .prepare(sql.as_str())
+        .map_err(|e| format!("failed to prepare search query: {e}"))?;
+
+    let rows = stmt
+        .query_map(params![pattern, SEARCH_LIMIT], |row| {
+            Ok(SearchResult {
+                item_type: row.get(0)?,
+                id: row.get(1)?,
+                title: row.get(2)?,
+                subtitle: row.get(3)?,
+                action: row.get(4)?,
+            })
+        })
+        .map_err(|e| format!("failed to execute search: {e}"))?;
+
+    let mut results = Vec::new();
+    for row in rows {
+        results.push(row.map_err(|e| format!("failed to read search result: {e}"))?);
+    }
+    Ok(results)
+}
+
 #[tauri::command]
 pub async fn search_all(
     app: AppHandle,
@@ -2458,56 +2709,11 @@ pub async fn search_all(
         return semantic_search(dir, db.0.clone(), term).await;
     }
 
-    let pattern = build_like_pattern(&term);
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-
-        let mut arms: Vec<&str> = Vec::new();
-        match scope {
-            SearchScope::All => {
-                arms.push(SEARCH_ARM_WORKSPACES);
-                arms.push(SEARCH_ARM_LINKS);
-                arms.push(SEARCH_ARM_FOLDERS);
-                arms.push(SEARCH_ARM_SCRIPTS);
-            }
-            SearchScope::Workspaces => arms.push(SEARCH_ARM_WORKSPACES),
-            SearchScope::Links => arms.push(SEARCH_ARM_LINKS),
-            SearchScope::Folders => arms.push(SEARCH_ARM_FOLDERS),
-            SearchScope::Scripts => arms.push(SEARCH_ARM_SCRIPTS),
-            // Handled above; it never reaches the keyword path.
-            SearchScope::Semantic => unreachable!("semantic scope returns earlier"),
-        }
-
-        let sql = format!(
-            "SELECT kind, id, title, subtitle, action FROM ({})
-             ORDER BY title COLLATE NOCASE ASC
-             LIMIT ?2",
-            arms.join(" UNION ALL ")
-        );
-
-        let mut stmt = guard
-            .prepare(sql.as_str())
-            .map_err(|e| format!("failed to prepare search query: {e}"))?;
-
-        let rows = stmt
-            .query_map(params![pattern, SEARCH_LIMIT], |row| {
-                Ok(SearchResult {
-                    item_type: row.get(0)?,
-                    id: row.get(1)?,
-                    title: row.get(2)?,
-                    subtitle: row.get(3)?,
-                    action: row.get(4)?,
-                })
-            })
-            .map_err(|e| format!("failed to execute search: {e}"))?;
-
-        let mut results = Vec::new();
-        for row in rows {
-            results.push(row.map_err(|e| format!("failed to read search result: {e}"))?);
-        }
-        Ok(results)
+        search_keyword_in_conn(&guard, &query)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -2530,41 +2736,49 @@ const MAX_ENVELOPE_BYTES: usize = 50_331_648;
 const _: () = assert!(MAX_ENVELOPE_BYTES > MAX_IMPORT_BYTES * 4 / 3);
 const BACKUP_VERSION: i32 = 1;
 
+/// Connection-level core behind [`get_settings`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_settings_from_conn(
+    conn: &rusqlite::Connection,
+) -> Result<HashMap<String, String>, String> {
+    let mut stmt = conn
+        .prepare("SELECT key, value FROM app_settings")
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| format!("failed to query settings: {e}"))?;
+
+    let mut settings = HashMap::new();
+    for row in rows {
+        let (key, value) = row.map_err(|e| format!("failed to read setting row: {e}"))?;
+        settings.insert(key, value);
+    }
+    Ok(settings)
+}
+
 #[tauri::command]
 pub async fn get_settings(db: State<'_, Db>) -> Result<HashMap<String, String>, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let mut stmt = guard
-            .prepare("SELECT key, value FROM app_settings")
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| format!("failed to query settings: {e}"))?;
-
-        let mut settings = HashMap::new();
-        for row in rows {
-            let (key, value) = row.map_err(|e| format!("failed to read setting row: {e}"))?;
-            settings.insert(key, value);
-        }
-        Ok(settings)
+        get_settings_from_conn(&guard)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn update_setting(
-    app: AppHandle,
-    db: State<'_, Db>,
-    key: String,
-    value: String,
+/// Connection-level persistence core behind [`update_setting`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn update_setting_in_conn(
+    conn: &rusqlite::Connection,
+    key: &str,
+    value: &str,
 ) -> Result<(), String> {
-    let key = key.trim().to_string();
+    let key = key.trim();
     if key.is_empty() {
         return Err("Setting key cannot be empty".into());
     }
@@ -2579,20 +2793,29 @@ pub async fn update_setting(
         ));
     }
 
-    let conn = db.0.clone();
-    let key_for_effects = key.clone();
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(|e| format!("failed to update setting: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_setting(
+    app: AppHandle,
+    db: State<'_, Db>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    let key_for_effects = key.trim().to_string();
     let value_for_effects = value.clone();
+    let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .execute(
-                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )
-            .map_err(|e| format!("failed to update setting: {e}"))?;
-        Ok::<(), String>(())
+        update_setting_in_conn(&guard, &key, &value)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))??;
@@ -3181,36 +3404,49 @@ fn row_to_task(row: &rusqlite::Row) -> rusqlite::Result<Task> {
     })
 }
 
+/// Connection-level core behind [`get_tasks`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_tasks_from_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+) -> Result<Vec<Task>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, title, is_completed, created_at
+             FROM tasks WHERE workspace_id = ?1
+             ORDER BY is_completed ASC, created_at ASC, rowid ASC",
+        )
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+
+    let rows = stmt
+        .query_map(params![workspace_id], row_to_task)
+        .map_err(|e| format!("failed to query tasks: {e}"))?;
+
+    let mut tasks = Vec::new();
+    for row in rows {
+        tasks.push(row.map_err(|e| format!("failed to read task row: {e}"))?);
+    }
+    Ok(tasks)
+}
+
 #[tauri::command]
 pub async fn get_tasks(db: State<'_, Db>, workspace_id: String) -> Result<Vec<Task>, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let mut stmt = guard
-            .prepare(
-                "SELECT id, workspace_id, title, is_completed, created_at
-                 FROM tasks WHERE workspace_id = ?1
-                 ORDER BY is_completed ASC, created_at ASC, rowid ASC",
-            )
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-
-        let rows = stmt
-            .query_map(params![workspace_id], row_to_task)
-            .map_err(|e| format!("failed to query tasks: {e}"))?;
-
-        let mut tasks = Vec::new();
-        for row in rows {
-            tasks.push(row.map_err(|e| format!("failed to read task row: {e}"))?);
-        }
-        Ok(tasks)
+        get_tasks_from_conn(&guard, &workspace_id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn create_task(db: State<'_, Db>, input: NewTask) -> Result<Task, String> {
+/// Connection-level core behind [`create_task`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn create_task_in_conn(
+    conn: &rusqlite::Connection,
+    input: NewTask,
+) -> Result<Task, String> {
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return Err("Task title cannot be empty".into());
@@ -3220,33 +3456,63 @@ pub async fn create_task(db: State<'_, Db>, input: NewTask) -> Result<Task, Stri
     }
 
     let id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO tasks (id, workspace_id, title) VALUES (?1, ?2, ?3)",
+        params![id, input.workspace_id, title],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("FOREIGN KEY constraint failed") {
+            "Workspace does not exist".to_string()
+        } else {
+            format!("failed to insert task: {e}")
+        }
+    })?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, title, is_completed, created_at FROM tasks WHERE id = ?1",
+        )
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_task)
+        .map_err(|e| format!("failed to read back task: {e}"))
+}
+
+#[tauri::command]
+pub async fn create_task(db: State<'_, Db>, input: NewTask) -> Result<Task, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .execute(
-                "INSERT INTO tasks (id, workspace_id, title) VALUES (?1, ?2, ?3)",
-                params![id, input.workspace_id, title],
-            )
-            .map_err(|e| {
-                if e.to_string().contains("FOREIGN KEY constraint failed") {
-                    "Workspace does not exist".to_string()
-                } else {
-                    format!("failed to insert task: {e}")
-                }
-            })?;
-
-        let mut stmt = guard
-            .prepare(
-                "SELECT id, workspace_id, title, is_completed, created_at FROM tasks WHERE id = ?1",
-            )
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_task)
-            .map_err(|e| format!("failed to read back task: {e}"))
+        create_task_in_conn(&guard, input)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Connection-level core behind [`update_task_status`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn update_task_status_in_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+    is_completed: bool,
+) -> Result<Task, String> {
+    let rows = conn
+        .execute(
+            "UPDATE tasks SET is_completed = ?2 WHERE id = ?1",
+            params![id, is_completed],
+        )
+        .map_err(|e| format!("failed to update task: {e}"))?;
+    if rows == 0 {
+        return Err(format!("Task '{id}' not found"));
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, title, is_completed, created_at FROM tasks WHERE id = ?1",
+        )
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![id], row_to_task)
+        .map_err(|e| format!("failed to read back task: {e}"))
 }
 
 #[tauri::command]
@@ -3259,26 +3525,19 @@ pub async fn update_task_status(
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let rows = guard
-            .execute(
-                "UPDATE tasks SET is_completed = ?2 WHERE id = ?1",
-                params![id, is_completed],
-            )
-            .map_err(|e| format!("failed to update task: {e}"))?;
-        if rows == 0 {
-            return Err(format!("Task '{id}' not found"));
-        }
-
-        let mut stmt = guard
-            .prepare(
-                "SELECT id, workspace_id, title, is_completed, created_at FROM tasks WHERE id = ?1",
-            )
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![id], row_to_task)
-            .map_err(|e| format!("failed to read back task: {e}"))
+        update_task_status_in_conn(&guard, &id, is_completed)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Connection-level core behind [`delete_task`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn delete_task_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    let rows = conn
+        .execute("DELETE FROM tasks WHERE id = ?1", params![id])
+        .map_err(|e| format!("failed to delete task: {e}"))?;
+    Ok(rows > 0)
 }
 
 #[tauri::command]
@@ -3287,10 +3546,7 @@ pub async fn delete_task(db: State<'_, Db>, id: String) -> Result<bool, String> 
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let rows = guard
-            .execute("DELETE FROM tasks WHERE id = ?1", params![id])
-            .map_err(|e| format!("failed to delete task: {e}"))?;
-        Ok(rows > 0)
+        delete_task_in_conn(&guard, &id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -3311,50 +3567,60 @@ fn validate_env_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Connection-level core behind [`get_env_vars`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn get_env_vars_from_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+) -> Result<Vec<EnvVar>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, env_key, env_value
+             FROM workspace_env_vars WHERE workspace_id = ?1
+             ORDER BY env_key COLLATE NOCASE ASC",
+        )
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+
+    let rows = stmt
+        .query_map(params![workspace_id], |row| {
+            Ok(EnvVar {
+                id: row.get(0)?,
+                workspace_id: row.get(1)?,
+                env_key: row.get(2)?,
+                env_value: row.get(3)?,
+            })
+        })
+        .map_err(|e| format!("failed to query environment variables: {e}"))?;
+
+    let mut vars = Vec::new();
+    for row in rows {
+        vars.push(row.map_err(|e| format!("failed to read env var row: {e}"))?);
+    }
+    Ok(vars)
+}
+
 #[tauri::command]
 pub async fn get_env_vars(db: State<'_, Db>, workspace_id: String) -> Result<Vec<EnvVar>, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let mut stmt = guard
-            .prepare(
-                "SELECT id, workspace_id, env_key, env_value
-                 FROM workspace_env_vars WHERE workspace_id = ?1
-                 ORDER BY env_key COLLATE NOCASE ASC",
-            )
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-
-        let rows = stmt
-            .query_map(params![workspace_id], |row| {
-                Ok(EnvVar {
-                    id: row.get(0)?,
-                    workspace_id: row.get(1)?,
-                    env_key: row.get(2)?,
-                    env_value: row.get(3)?,
-                })
-            })
-            .map_err(|e| format!("failed to query environment variables: {e}"))?;
-
-        let mut vars = Vec::new();
-        for row in rows {
-            vars.push(row.map_err(|e| format!("failed to read env var row: {e}"))?);
-        }
-        Ok(vars)
+        get_env_vars_from_conn(&guard, &workspace_id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
-#[tauri::command]
-pub async fn set_env_var(
-    db: State<'_, Db>,
-    workspace_id: String,
-    env_key: String,
-    env_value: String,
+/// Connection-level core behind [`set_env_var`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn set_env_var_in_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    env_key: &str,
+    env_value: &str,
 ) -> Result<EnvVar, String> {
-    let key = env_key.trim().to_string();
-    validate_env_key(&key)?;
+    let key = env_key.trim();
+    validate_env_key(key)?;
     if env_value.contains('\0') {
         return Err("Variable value cannot contain control characters".into());
     }
@@ -3365,44 +3631,62 @@ pub async fn set_env_var(
     }
 
     let id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(workspace_id, env_key)
+         DO UPDATE SET env_value = excluded.env_value",
+        params![id, workspace_id, key, env_value],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("FOREIGN KEY constraint failed") {
+            "Workspace does not exist".to_string()
+        } else {
+            format!("failed to save variable: {e}")
+        }
+    })?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, env_key, env_value
+             FROM workspace_env_vars WHERE workspace_id = ?1 AND env_key = ?2",
+        )
+        .map_err(|e| format!("failed to prepare query: {e}"))?;
+    stmt.query_row(params![workspace_id, key], |row| {
+        Ok(EnvVar {
+            id: row.get(0)?,
+            workspace_id: row.get(1)?,
+            env_key: row.get(2)?,
+            env_value: row.get(3)?,
+        })
+    })
+    .map_err(|e| format!("failed to read back variable: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_env_var(
+    db: State<'_, Db>,
+    workspace_id: String,
+    env_key: String,
+    env_value: String,
+) -> Result<EnvVar, String> {
     let conn = db.0.clone();
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        guard
-            .execute(
-                "INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(workspace_id, env_key)
-                 DO UPDATE SET env_value = excluded.env_value",
-                params![id, workspace_id, key, env_value],
-            )
-            .map_err(|e| {
-                if e.to_string().contains("FOREIGN KEY constraint failed") {
-                    "Workspace does not exist".to_string()
-                } else {
-                    format!("failed to save variable: {e}")
-                }
-            })?;
-
-        let mut stmt = guard
-            .prepare(
-                "SELECT id, workspace_id, env_key, env_value
-                 FROM workspace_env_vars WHERE workspace_id = ?1 AND env_key = ?2",
-            )
-            .map_err(|e| format!("failed to prepare query: {e}"))?;
-        stmt.query_row(params![workspace_id, key], |row| {
-            Ok(EnvVar {
-                id: row.get(0)?,
-                workspace_id: row.get(1)?,
-                env_key: row.get(2)?,
-                env_value: row.get(3)?,
-            })
-        })
-        .map_err(|e| format!("failed to read back variable: {e}"))
+        set_env_var_in_conn(&guard, &workspace_id, &env_key, &env_value)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Connection-level core behind [`delete_env_var`]; pinned by
+/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
+pub fn delete_env_var_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<bool, String> {
+    let rows = conn
+        .execute("DELETE FROM workspace_env_vars WHERE id = ?1", params![id])
+        .map_err(|e| format!("failed to delete variable: {e}"))?;
+    Ok(rows > 0)
 }
 
 #[tauri::command]
@@ -3411,10 +3695,7 @@ pub async fn delete_env_var(db: State<'_, Db>, id: String) -> Result<bool, Strin
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        let rows = guard
-            .execute("DELETE FROM workspace_env_vars WHERE id = ?1", params![id])
-            .map_err(|e| format!("failed to delete variable: {e}"))?;
-        Ok(rows > 0)
+        delete_env_var_in_conn(&guard, &id)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?

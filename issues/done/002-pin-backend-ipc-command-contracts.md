@@ -12,11 +12,11 @@ See `issues/prd.md` (Phase 1 — Characterization Safety Net, Testing Decisions)
 
 ## Acceptance criteria
 
-- [ ] `src-tauri/tests/commands_contract.rs` pins `E3` across all command domains: workspace CRUD/reorder, resource CRUD/validation/path normalization/suggestions, script CRUD/validation, scoped keyword search, timer logging/totals/reset, task CRUD/toggling, env var upsert/validation/delete, settings read/write, and atomic backup export/import
-- [ ] Serialized JSON payload shapes (`camelCase` field names and required/optional fields) are explicitly asserted so refactoring cannot drift from the TypeScript frontend contract
-- [ ] Tests use fresh deterministic in-memory SQLite databases via the test connection seam from `001` and do not depend on OS files or network access
-- [ ] All tests pass on today's unmodified production behavior, and `cargo clippy --lib --all-targets -- -D warnings` stays clean
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(002)` in the code wherever it lives in code
+- [x] `src-tauri/tests/commands_contract.rs` pins `E3` across all command domains: workspace CRUD/reorder, resource CRUD/validation/path normalization/suggestions, script CRUD/validation, scoped keyword search, timer logging/totals/reset, task CRUD/toggling, env var upsert/validation/delete, settings read/write, and atomic backup export/import
+- [x] Serialized JSON payload shapes (`camelCase` field names and required/optional fields) are explicitly asserted so refactoring cannot drift from the TypeScript frontend contract
+- [x] Tests use fresh deterministic in-memory SQLite databases via the test connection seam from `001` and do not depend on OS files or network access
+- [x] All tests pass on today's unmodified production behavior, and `cargo clippy --lib --all-targets -- -D warnings` stays clean
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(002)` in the code wherever it lives in code
 
 ## Compromises allowed
 
