@@ -8,6 +8,7 @@ checks, production frontend build, test suites, and strict Rust clippy.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import unittest
@@ -28,6 +29,17 @@ if str(TESTS_DIR) not in sys.path:
 from workflow_yaml import load_yaml_file, load_yaml_text  # noqa: E402
 
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+TEST_BUILD_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "test-build.yml"
+TAURI_CONF_PATH = REPO_ROOT / "src-tauri" / "tauri.conf.json"
+NO_UPDATER_OVERLAY_PATH = REPO_ROOT / "src-tauri" / "tauri.conf.no-updater.json"
+
+EXPECTED_UPDATER_ENDPOINT = (
+    "https://github.com/Aung-Seth-Pai/orion/releases/latest/download/latest.json"
+)
+EXPECTED_UPDATER_PUBKEY = (
+    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEyNTRDN0YyNzgzQTY5NTE"
+    "KUldSUmFUcDQ4c2RVRXFtZzBMS0huc0ZPOEhseWZYVXo2YjQ0NWZNWXVjVHNWRHF4QXg5L0hNNkIK"
+)
 
 
 def _step_commands(steps: list[dict]) -> list[str]:
@@ -199,6 +211,175 @@ class TestCiWorkflowContracts(unittest.TestCase):
             all_runs,
             r"cargo clippy\b.*--all-targets\b.*--\s+-D\s+warnings",
             "ci.yml must run strict cargo clippy --all-targets -- -D warnings",
+        )
+
+
+class TestTestBuildWorkflowContracts(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.raw_text = TEST_BUILD_WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.workflow = load_yaml_file(TEST_BUILD_WORKFLOW_PATH)
+        cls.jobs = cls.workflow.get("jobs", {})
+        cls.build_job = cls.jobs.get("build", {})
+        cls.steps = cls.build_job.get("steps", [])
+
+    def test_declares_read_only_permissions_zero_secrets_and_no_release_environment(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.workflow.get("permissions"),
+            {"contents": "read"},
+            "test-build.yml must declare explicit top-level permissions: { contents: read }",
+        )
+        for job_name, job in self.jobs.items():
+            if not isinstance(job, dict):
+                continue
+            if "permissions" in job:
+                self.assertEqual(
+                    job["permissions"],
+                    {"contents": "read"},
+                    f"job '{job_name}' must not elevate permissions beyond contents: read",
+                )
+            self.assertNotIn(
+                "environment",
+                job,
+                f"job '{job_name}' must not require a protected environment",
+            )
+        self.assertIsNone(
+            re.search(r"\bsecrets\.", self.raw_text),
+            "test-build.yml must reference zero GitHub secrets",
+        )
+        self.assertNotIn(
+            "TAURI_SIGNING_PRIVATE_KEY",
+            self.raw_text,
+            "test-build.yml must not reference TAURI_SIGNING_PRIVATE_KEY",
+        )
+
+    def test_dispatches_manually_and_applies_no_updater_overlay_with_macos_adhoc_signing(
+        self,
+    ) -> None:
+        triggers = self.workflow.get("on")
+        self.assertIsInstance(triggers, dict)
+        self.assertEqual(set(triggers.keys()), {"workflow_dispatch"})
+        platform_input = triggers["workflow_dispatch"]["inputs"]["platform"]
+        self.assertEqual(platform_input.get("options"), ["macos", "windows", "both"])
+
+        tauri_steps = [
+            s
+            for s in self.steps
+            if isinstance(s, dict)
+            and str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
+        ]
+        self.assertEqual(len(tauri_steps), 1, "test-build.yml must have one tauri-action build step")
+        tauri_step = tauri_steps[0]
+
+        args = str(tauri_step.get("with", {}).get("args", ""))
+        self.assertRegex(
+            args,
+            r"(?:--config|-c)\s+src-tauri/tauri\.conf\.no-updater\.json\b",
+            "tauri-action build step must pass src-tauri/tauri.conf.no-updater.json on all platforms",
+        )
+        self.assertIn(
+            "--target ${{ matrix.target }}",
+            args,
+            "tauri-action build step must target matrix.target",
+        )
+
+        env = tauri_step.get("env", {})
+        self.assertIsInstance(env, dict)
+        signing_expr = str(env.get("APPLE_SIGNING_IDENTITY", ""))
+        self.assertIn("macos-15", signing_expr)
+        self.assertIn("'-'", signing_expr)
+        self.assertNotIn("TAURI_SIGNING_PRIVATE_KEY", env)
+
+        all_runs = "\n".join(_step_commands(self.steps))
+        self.assertRegex(all_runs, r"\bnpm ci\b")
+        self.assertNotRegex(all_runs, r"\bnpm install\b")
+        self.assertNotRegex(
+            all_runs,
+            r"\bcargo\s+(?:test|clippy)\b",
+            "test-build.yml must stay build-only without re-running cargo test or clippy",
+        )
+
+    def test_runs_macos_bundle_verification_before_artifact_upload_with_14_day_retention(
+        self,
+    ) -> None:
+        tauri_idx = None
+        verify_idx = None
+        upload_idx = None
+        for idx, step in enumerate(self.steps):
+            if not isinstance(step, dict):
+                continue
+            uses = str(step.get("uses", ""))
+            run_cmd = str(step.get("run", ""))
+            if uses.startswith("tauri-apps/tauri-action@"):
+                tauri_idx = idx
+            if "scripts/release_verify.py" in run_cmd and "verify-macos" in run_cmd:
+                verify_idx = idx
+            if uses.startswith("actions/upload-artifact@"):
+                upload_idx = idx
+
+        self.assertIsNotNone(tauri_idx, "expected tauri-action build step")
+        self.assertIsNotNone(
+            verify_idx,
+            "test-build.yml must run scripts/release_verify.py verify-macos",
+        )
+        self.assertIsNotNone(upload_idx, "expected actions/upload-artifact step")
+        self.assertLess(tauri_idx, verify_idx, "macOS verification must run after tauri build")
+        self.assertLess(
+            verify_idx,
+            upload_idx,
+            "macOS verification must run before artifact upload",
+        )
+
+        verify_step = self.steps[verify_idx]
+        self.assertIn(
+            "macos-15",
+            str(verify_step.get("if", "")),
+            "macOS verification step must be gated to macos-15",
+        )
+
+        upload_with = self.steps[upload_idx].get("with", {})
+        self.assertEqual(upload_with.get("retention-days"), 14)
+        self.assertEqual(upload_with.get("if-no-files-found"), "error")
+        upload_paths = str(upload_with.get("path", ""))
+        self.assertIn(".dmg", upload_paths)
+        self.assertIn(".msi", upload_paths)
+        self.assertIn(".exe", upload_paths)
+
+
+class TestTauriUpdaterConfigContracts(unittest.TestCase):
+    def test_no_updater_overlay_disables_only_updater_artifacts(self) -> None:
+        self.assertTrue(
+            NO_UPDATER_OVERLAY_PATH.is_file(),
+            "src-tauri/tauri.conf.no-updater.json must exist",
+        )
+        overlay = json.loads(NO_UPDATER_OVERLAY_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(
+            overlay,
+            {"bundle": {"createUpdaterArtifacts": False}},
+            "no-updater overlay must minimally set bundle.createUpdaterArtifacts to false",
+        )
+
+    def test_primary_tauri_conf_preserves_windows_updater_key_endpoint_and_artifacts_enabled(
+        self,
+    ) -> None:
+        conf = json.loads(TAURI_CONF_PATH.read_text(encoding="utf-8"))
+        self.assertIs(
+            conf.get("bundle", {}).get("createUpdaterArtifacts"),
+            True,
+            "src-tauri/tauri.conf.json must keep bundle.createUpdaterArtifacts: true",
+        )
+        updater = conf.get("plugins", {}).get("updater", {})
+        self.assertEqual(
+            updater.get("endpoints"),
+            [EXPECTED_UPDATER_ENDPOINT],
+            "src-tauri/tauri.conf.json must preserve the exact Windows updater endpoint URL",
+        )
+        self.assertEqual(
+            updater.get("pubkey"),
+            EXPECTED_UPDATER_PUBKEY,
+            "src-tauri/tauri.conf.json must preserve the exact Windows updater public key",
         )
 
 

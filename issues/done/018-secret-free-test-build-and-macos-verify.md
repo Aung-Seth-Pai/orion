@@ -25,12 +25,12 @@ Build the no-updater Tauri config overlay, the macOS bundle verification interfa
 
 ## Acceptance criteria
 
-- [ ] A minimal no-updater Tauri config overlay disables `bundle.createUpdaterArtifacts`, while `src-tauri/tauri.conf.json` remains unchanged (updater public key, endpoint URL, and `createUpdaterArtifacts: true` preserved)
-- [ ] Module 2's macOS verification CLI confirms a non-empty `.dmg`, rejects unexpected macOS updater `.tar.gz`/`.sig` artifacts, and runs strict deep signature verification against the `.app` bundle via an injectable command
-- [ ] `.github/workflows/test-build.yml` declares explicit top-level `contents: read` permissions, references zero secrets, uses no protected environment, applies the no-updater overlay on all platforms, keeps `APPLE_SIGNING_IDENTITY: '-'` on macOS, runs the macOS bundle/signature check before artifact upload, and retains artifacts for 14 days
-- [ ] `ralph/check_map.py` runs cleanly with no unexpected unmapped-file warnings for the new tooling script
-- [ ] Tests cover the new behavior through the module's interface (macOS verifier unit tests on temp fixtures plus static workflow/config contract tests for `test-build.yml`, the no-updater overlay, and `tauri.conf.json`) and pass in `ralph/check.sh`
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(018)` in the code wherever it lives in code
+- [x] A minimal no-updater Tauri config overlay disables `bundle.createUpdaterArtifacts`, while `src-tauri/tauri.conf.json` remains unchanged (updater public key, endpoint URL, and `createUpdaterArtifacts: true` preserved)
+- [x] Module 2's macOS verification CLI confirms a non-empty `.dmg`, rejects unexpected macOS updater `.tar.gz`/`.sig` artifacts, and runs strict deep signature verification against the `.app` bundle via an injectable command
+- [x] `.github/workflows/test-build.yml` declares explicit top-level `contents: read` permissions, references zero secrets, uses no protected environment, applies the no-updater overlay on all platforms, keeps `APPLE_SIGNING_IDENTITY: '-'` on macOS, runs the macOS bundle/signature check before artifact upload, and retains artifacts for 14 days
+- [x] `ralph/check_map.py` runs cleanly with no unexpected unmapped-file warnings for the new tooling script
+- [x] Tests cover the new behavior through the module's interface (macOS verifier unit tests on temp fixtures plus static workflow/config contract tests for `test-build.yml`, the no-updater overlay, and `tauri.conf.json`) and pass in `ralph/check.sh`
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(018)` in the code wherever it lives in code
 
 ## Compromises allowed
 

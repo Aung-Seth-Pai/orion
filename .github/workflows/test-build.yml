@@ -1,12 +1,12 @@
 name: Test build
 
-# Produces an installable build without cutting a release.
+# Produces an installable test build from any branch without cutting a release,
+# requiring a protected environment, or accessing signing credentials.
 #
-# `release.yml` publishes a live release and `latest.json` the moment a tag is
-# pushed, which means existing users are offered the update immediately. That is
-# the wrong instrument for "I want to try this on a machine". This workflow
-# builds the same bundles and leaves them as a downloadable artifact instead:
-# no tag, no release, no updater, nothing visible to anyone who has the app.
+# Uses `src-tauri/tauri.conf.no-updater.json` to disable updater artifact
+# generation so both macOS and Windows installers build cleanly without any
+# updater signing key, while keeping ad-hoc signing (`-`) and strict deep
+# signature verification on Apple Silicon macOS.
 #
 # Run it from the Actions tab -> Test build -> Run workflow, and pick which
 # platform to build.
@@ -18,6 +18,9 @@ on:
         type: choice
         default: macos
         options: [macos, windows, both]
+
+permissions:
+  contents: read
 
 jobs:
   # The matrix is built here rather than filtered with a job-level `if`,
@@ -49,17 +52,21 @@ jobs:
     name: ${{ matrix.target }}
 
     steps:
+      # COMPROMISE(018): actions stay on mutable version tags until pinned to 40-char SHAs in 022.
       - uses: actions/checkout@v4
 
+      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
 
+      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
+      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -69,6 +76,11 @@ jobs:
         run: npm ci
 
       # No tagName, so tauri-action builds and stops -- it creates no release.
+      # The no-updater overlay disables `bundle.createUpdaterArtifacts` so test
+      # builds require zero signing keys on any platform while leaving
+      # `src-tauri/tauri.conf.json` unchanged for Windows auto-updater releases.
+      # COMPROMISE(018): mutable tag pinned in 022; no-updater bundle output on
+      # GitHub windows-latest and macos-15 runners is verified live in 023.
       - name: Build the app
         uses: tauri-apps/tauri-action@v0
         env:
@@ -76,19 +88,34 @@ jobs:
           # kernel refuses to execute the binary at all, so a test build without
           # it would fail to launch for a reason the real build would not have.
           APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-15' && '-' || '' }}
-          # `createUpdaterArtifacts` is on in tauri.conf.json, so every build
-          # emits a signed updater tarball -- on macOS too, even though macOS is
-          # left out of latest.json. Without the key the build fails after the
-          # installers are already bundled. Passed rather than switched off so a
-          # test build is configured exactly like the release it stands in for.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.conf.no-updater.json
+
+      # Confirm the .dmg is non-empty, no updater .tar.gz/.sig files were
+      # emitted, and the .app passes strict deep `codesign` verification.
+      # COMPROMISE(018): real Apple Silicon `codesign` execution is verified
+      # live on GitHub's macos-15 runner in 023.
+      - name: Verify macOS bundle and ad-hoc signature
+        if: matrix.platform == 'macos-15'
+        shell: bash
+        run: |
+          PY=""
+          for cand in python3 python; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          "$PY" scripts/release_verify.py verify-macos "src-tauri/target/${{ matrix.target }}/release/bundle"
 
       # The .app itself is not uploaded: GitHub zips artifacts, and a zip does
       # not preserve the symlinks inside a macOS bundle. The .dmg survives
       # because it is a single file.
+      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
       - name: Collect the installers
         uses: actions/upload-artifact@v4
         with:
