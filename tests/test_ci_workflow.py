@@ -949,6 +949,124 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
                     "release-macos must apply ad-hoc signing identity '-'",
                 )
 
+    def test_stage_4_runs_post_build_verification_and_uploads_per_platform_checksums_to_prepared_release(
+        self,
+    ) -> None:
+        win_steps = self.jobs["release-windows"].get("steps", [])
+        mac_steps = self.jobs["release-macos"].get("steps", [])
+
+        def find_step_index(steps: list[dict], predicate) -> int | None:
+            for idx, step in enumerate(steps):
+                if isinstance(step, dict) and predicate(step):
+                    return idx
+            return None
+
+        # --- Windows Stage 4 verification & SHA256SUMS-windows.txt ---
+        win_tauri_idx = find_step_index(
+            win_steps, lambda s: str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
+        )
+        win_verify_idx = find_step_index(
+            win_steps,
+            lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
+            and "verify-windows" in str(s.get("run", "")),
+        )
+        win_sums_idx = find_step_index(
+            win_steps,
+            lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
+            and "checksums" in str(s.get("run", ""))
+            and "SHA256SUMS-windows.txt" in str(s.get("run", "")),
+        )
+        win_upload_idx = find_step_index(
+            win_steps,
+            lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
+            and "upload-release-asset" in str(s.get("run", ""))
+            and "SHA256SUMS-windows.txt" in str(s.get("run", "")),
+        )
+        self.assertIsNotNone(win_tauri_idx)
+        self.assertIsNotNone(
+            win_verify_idx,
+            "release-windows must run scripts/release_verify.py verify-windows after build",
+        )
+        self.assertIsNotNone(
+            win_sums_idx,
+            "release-windows must generate SHA256SUMS-windows.txt via scripts/release_verify.py checksums",
+        )
+        self.assertIsNotNone(
+            win_upload_idx,
+            "release-windows must upload SHA256SUMS-windows.txt to the prepared release ID",
+        )
+        self.assertLess(win_tauri_idx, win_verify_idx)
+        self.assertLessEqual(win_verify_idx, win_sums_idx)
+        self.assertLessEqual(win_sums_idx, win_upload_idx)
+
+        win_post_text = "\n".join(_step_commands(win_steps[win_tauri_idx + 1 :]))
+        self.assertIn("download-release-asset", win_post_text)
+        self.assertIn("latest.json", win_post_text)
+        self.assertIn("--expected-version", win_post_text)
+        self.assertIn("--updater-json", win_post_text)
+        self.assertIn(".msi", win_post_text)
+        self.assertIn(".exe", win_post_text)
+        self.assertNotIn("SHA256SUMS-macos.txt", win_post_text)
+
+        win_post_serialized = json.dumps(win_steps[win_tauri_idx + 1 :], sort_keys=True)
+        self.assertIn("needs.prepare-release.outputs.release_id", win_post_serialized)
+        self.assertIn("needs.preflight.outputs.version", win_post_serialized)
+        self.assertIn("${{ github.token }}", win_post_serialized)
+        self.assertIsNone(
+            re.search(r"\bsecrets\.", win_post_serialized),
+            "post-build Windows verification/checksum steps must not reference signing secrets",
+        )
+
+        # --- macOS Stage 4 verification & SHA256SUMS-macos.txt ---
+        mac_tauri_idx = find_step_index(
+            mac_steps, lambda s: str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
+        )
+        mac_verify_idx = find_step_index(
+            mac_steps,
+            lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
+            and "verify-macos" in str(s.get("run", "")),
+        )
+        mac_sums_idx = find_step_index(
+            mac_steps,
+            lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
+            and "checksums" in str(s.get("run", ""))
+            and "SHA256SUMS-macos.txt" in str(s.get("run", "")),
+        )
+        mac_upload_idx = find_step_index(
+            mac_steps,
+            lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
+            and "upload-release-asset" in str(s.get("run", ""))
+            and "SHA256SUMS-macos.txt" in str(s.get("run", "")),
+        )
+        self.assertIsNotNone(mac_tauri_idx)
+        self.assertIsNotNone(
+            mac_verify_idx,
+            "release-macos must run scripts/release_verify.py verify-macos after build",
+        )
+        self.assertIsNotNone(
+            mac_sums_idx,
+            "release-macos must generate SHA256SUMS-macos.txt via scripts/release_verify.py checksums",
+        )
+        self.assertIsNotNone(
+            mac_upload_idx,
+            "release-macos must upload SHA256SUMS-macos.txt to the prepared release ID",
+        )
+        self.assertLess(mac_tauri_idx, mac_verify_idx)
+        self.assertLessEqual(mac_verify_idx, mac_sums_idx)
+        self.assertLessEqual(mac_sums_idx, mac_upload_idx)
+
+        mac_post_text = "\n".join(_step_commands(mac_steps[mac_tauri_idx + 1 :]))
+        self.assertIn("aarch64-apple-darwin/release/bundle", mac_post_text)
+        self.assertIn(".dmg", mac_post_text)
+        self.assertNotIn("SHA256SUMS-windows.txt", mac_post_text)
+
+        mac_post_serialized = json.dumps(mac_steps[mac_tauri_idx + 1 :], sort_keys=True)
+        self.assertIn("needs.prepare-release.outputs.release_id", mac_post_serialized)
+        self.assertIn("${{ github.token }}", mac_post_serialized)
+
+        # Resolved COMPROMISE(019) deferral notes must be removed.
+        self.assertNotIn("deferred to 020", self.raw_text)
+
 
 class TestWorkflowYamlParser(unittest.TestCase):
     def test_parses_flow_mappings_sequences_and_block_scalars(self) -> None:

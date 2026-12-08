@@ -374,8 +374,6 @@ jobs:
       # COMPROMISE(019): mutable action tag pinned in 022; `releaseId` and
       # `includeUpdaterJson: true` Draft upload inputs are configured
       # provisionally and verified against upstream tauri-action source in 022.
-      # COMPROMISE(019): post-build Windows bundle/updater verification and
-      # `SHA256SUMS-windows.txt` upload are deferred to 020.
       - name: Build and upload Windows release assets
         uses: tauri-apps/tauri-action@v0
         env:
@@ -386,6 +384,68 @@ jobs:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: --target x86_64-pc-windows-msvc
           includeUpdaterJson: true
+
+      - name: Verify Windows bundle and updater manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python py; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          UPDATER_JSON="$RUNNER_TEMP/latest.json"
+          "$PY" scripts/release_verify.py download-release-asset \
+            --release-id "$RELEASE_ID" \
+            --name latest.json \
+            --output "$UPDATER_JSON"
+          "$PY" scripts/release_verify.py verify-windows \
+            "src-tauri/target/x86_64-pc-windows-msvc/release/bundle" \
+            --expected-version "$RELEASE_VERSION" \
+            --updater-json "$UPDATER_JSON"
+
+      - name: Generate and upload Windows SHA-256 checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python py; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          INSTALLERS=(
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          )
+          if [ "${#INSTALLERS[@]}" -eq 0 ]; then
+            echo "ERROR: No Windows installer files (.msi/.exe) found for checksums." >&2
+            exit 1
+          fi
+          SUMS_FILE="$RUNNER_TEMP/SHA256SUMS-windows.txt"
+          "$PY" scripts/release_verify.py checksums --output "$SUMS_FILE" "${INSTALLERS[@]}"
+          "$PY" scripts/release_verify.py upload-release-asset \
+            --release-id "$RELEASE_ID" \
+            --file "$SUMS_FILE"
 
   release-macos:
     needs: [preflight, prepare-release]
@@ -427,8 +487,6 @@ jobs:
       # COMPROMISE(019): mutable action tag pinned in 022; `releaseId` Draft
       # upload inputs are configured provisionally and verified against
       # upstream tauri-action source in 022.
-      # COMPROMISE(019): post-build macOS bundle/codesign verification and
-      # `SHA256SUMS-macos.txt` upload are deferred to 020.
       - name: Build and upload macOS release assets
         uses: tauri-apps/tauri-action@v0
         env:
@@ -439,3 +497,51 @@ jobs:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
           args: --target aarch64-apple-darwin --config src-tauri/tauri.conf.no-updater.json
           includeUpdaterJson: false
+
+      - name: Verify macOS bundle and ad-hoc signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          "$PY" scripts/release_verify.py verify-macos \
+            "src-tauri/target/aarch64-apple-darwin/release/bundle"
+
+      - name: Generate and upload macOS SHA-256 checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          INSTALLERS=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#INSTALLERS[@]}" -eq 0 ]; then
+            echo "ERROR: No macOS .dmg installer found for checksums." >&2
+            exit 1
+          fi
+          SUMS_FILE="$RUNNER_TEMP/SHA256SUMS-macos.txt"
+          "$PY" scripts/release_verify.py checksums --output "$SUMS_FILE" "${INSTALLERS[@]}"
+          "$PY" scripts/release_verify.py upload-release-asset \
+            --release-id "$RELEASE_ID" \
+            --file "$SUMS_FILE"

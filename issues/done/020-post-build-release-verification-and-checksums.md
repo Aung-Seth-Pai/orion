@@ -23,11 +23,11 @@ Complete Module 2 (Release Bundle Verification & Checksum Tooling) and wire post
 
 ## Acceptance criteria
 
-- [ ] Module 2's Windows verification CLI confirms non-empty NSIS, MSI, and `.sig` files and validates `latest.json` for exact version match, valid Windows x86_64 target with non-empty URL and signature, and absence of any macOS target
-- [ ] Module 2's checksum CLI writes deterministic lowercase SHA-256 digests in standard two-space `<hash>  <basename>` format sorted by basename
-- [ ] `.github/workflows/release.yml` Stage 4 runs Module 2 macOS verification + generates/uploads `SHA256SUMS-macos.txt` on macOS, and runs Module 2 Windows verification + generates/uploads `SHA256SUMS-windows.txt` on Windows, both targeting the single prepared release ID
-- [ ] Tests cover the new behavior through the module's interface (Windows verifier happy & error cases, deterministic checksum formatting/sorting, and static `release.yml` Stage 4 contract assertions) and pass in `ralph/check.sh`
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(020)` in the code wherever it lives in code
+- [x] Module 2's Windows verification CLI confirms non-empty NSIS, MSI, and `.sig` files and validates `latest.json` for exact version match, valid Windows x86_64 target with non-empty URL and signature, and absence of any macOS target
+- [x] Module 2's checksum CLI writes deterministic lowercase SHA-256 digests in standard two-space `<hash>  <basename>` format sorted by basename
+- [x] `.github/workflows/release.yml` Stage 4 runs Module 2 macOS verification + generates/uploads `SHA256SUMS-macos.txt` on macOS, and runs Module 2 Windows verification + generates/uploads `SHA256SUMS-windows.txt` on Windows, both targeting the single prepared release ID
+- [x] Tests cover the new behavior through the module's interface (Windows verifier happy & error cases, deterministic checksum formatting/sorting, and static `release.yml` Stage 4 contract assertions) and pass in `ralph/check.sh`
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(020)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -37,7 +37,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Stage 4 release jobs do not yet run post-build Windows/macOS bundle verification or upload per-platform SHA-256 checksum files → wired into Stage 4 of `.github/workflows/release.yml` (from `issues/019-gated-four-stage-release-pipeline.md`)
+- [x] [skipped] Stage 4 release jobs do not yet run post-build Windows/macOS bundle verification or upload per-platform SHA-256 checksum files → wired into Stage 4 of `.github/workflows/release.yml` (from `issues/019-gated-four-stage-release-pipeline.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 
