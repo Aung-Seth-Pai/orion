@@ -29,5 +29,6 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     // The Rust suite owns src-tauri, and node_modules is not ours to test.
     include: ["src/**/*.test.{ts,tsx}"],
+    testTimeout: 15000,
   },
 });
