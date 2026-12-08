@@ -38,14 +38,14 @@ Rebuild `.github/workflows/release.yml` into the hardened, four-stage gated rele
 
 ## Acceptance criteria
 
-- [ ] `.github/workflows/release.yml` implements the 4-stage pipeline (`preflight` → `verify` → `prepare-release` → platform release publishing) with top-level `contents: read` and `contents: write` + `environment: release` scoped strictly to Stages 3 and 4
-- [ ] Stage 1 (`preflight`) runs on Linux with zero secrets, verifies remote tag existence and `main`-branch ancestry, runs Module 1 preflight validation, `expectations.py check`, and vendored `check_map.py`, and emits normalized tag, version, prerelease flag, and platform matrix
-- [ ] Stage 2 (`verify`) checks out the exact tag ref with zero secrets and runs `npm ci`, `npm run build`, `npm test`, Python unit/contract tests, `cargo test`, and strict `cargo clippy -- -D warnings` on every selected platform
-- [ ] Stage 3 (`prepare-release`) idempotently creates a single Draft release (with auto-detected `prerelease`), refreshes body if an existing Draft is reused, or reuses an already-published release ID without reverting draft state or overwriting release notes
-- [ ] Stage 4 checks out the exact tag ref, uses `npm ci` and Rust caching, isolates `TAURI_SIGNING_PRIVATE_KEY` and updater JSON generation exclusively to the Windows release job, and builds macOS with ad-hoc signing (`-`) and the no-updater overlay (zero signing key access, zero updater archives)
-- [ ] Manual `workflow_dispatch` requires an existing `v*` tag (no tag-creation behavior or description) and supports `both`, `windows`, and `macos`
-- [ ] Tests cover the new behavior through the module's interface (static workflow contract tests pinning all `release.yml` security, gating, caching, checkout, and isolation invariants) and pass in `ralph/check.sh`
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(019)` in the code wherever it lives in code
+- [x] `.github/workflows/release.yml` implements the 4-stage pipeline (`preflight` → `verify` → `prepare-release` → platform release publishing) with top-level `contents: read` and `contents: write` + `environment: release` scoped strictly to Stages 3 and 4
+- [x] Stage 1 (`preflight`) runs on Linux with zero secrets, verifies remote tag existence and `main`-branch ancestry, runs Module 1 preflight validation, `expectations.py check`, and vendored `check_map.py`, and emits normalized tag, version, prerelease flag, and platform matrix
+- [x] Stage 2 (`verify`) checks out the exact tag ref with zero secrets and runs `npm ci`, `npm run build`, `npm test`, Python unit/contract tests, `cargo test`, and strict `cargo clippy -- -D warnings` on every selected platform
+- [x] Stage 3 (`prepare-release`) idempotently creates a single Draft release (with auto-detected `prerelease`), refreshes body if an existing Draft is reused, or reuses an already-published release ID without reverting draft state or overwriting release notes
+- [x] Stage 4 checks out the exact tag ref, uses `npm ci` and Rust caching, isolates `TAURI_SIGNING_PRIVATE_KEY` and updater JSON generation exclusively to the Windows release job, and builds macOS with ad-hoc signing (`-`) and the no-updater overlay (zero signing key access, zero updater archives)
+- [x] Manual `workflow_dispatch` requires an existing `v*` tag (no tag-creation behavior or description) and supports `both`, `windows`, and `macos`
+- [x] Tests cover the new behavior through the module's interface (static workflow contract tests pinning all `release.yml` security, gating, caching, checkout, and isolation invariants) and pass in `ralph/check.sh`
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(019)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -57,7 +57,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Remote git tag existence and `main`-branch commit-ancestry verification not yet wired into `.github/workflows/release.yml` → wired into Stage 1 `preflight` (from `issues/017-release-version-bumper-and-preflight-cli.md`)
+- [x] [skipped] Remote git tag existence and `main`-branch commit-ancestry verification not yet wired into `.github/workflows/release.yml` → wired into Stage 1 `preflight` (from `issues/017-release-version-bumper-and-preflight-cli.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 
