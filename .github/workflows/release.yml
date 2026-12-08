@@ -43,8 +43,7 @@ jobs:
       run_windows: ${{ steps.check.outputs.run_windows }}
       run_macos: ${{ steps.check.outputs.run_macos }}
     steps:
-      # COMPROMISE(019): actions stay on mutable version tags until pinned to 40-char SHAs in 022.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Full history is required for origin/main ancestry and ralph/check_map.py.
           fetch-depth: 0
@@ -135,27 +134,23 @@ jobs:
     runs-on: ${{ matrix.platform }}
     name: Verify (${{ matrix.target }})
     steps:
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.preflight.outputs.tag }}
           # Full history is required so Python unit tests invoking check_map.py succeed.
           fetch-depth: 0
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
           components: clippy
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           key: ${{ matrix.target }}
@@ -204,8 +199,7 @@ jobs:
       release_id: ${{ steps.prepare.outputs.release_id }}
       release_url: ${{ steps.prepare.outputs.release_url }}
     steps:
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.preflight.outputs.tag }}
 
@@ -343,24 +337,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.preflight.outputs.tag }}
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           key: x86_64-pc-windows-msvc
@@ -368,20 +358,34 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Load release notes for updater manifest
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo 'body<<ORION_NOTES_EOF'
+            cat RELEASE_NOTES.md
+            printf '\nORION_NOTES_EOF\n'
+          } >> "$GITHUB_OUTPUT"
+
       # Windows exclusively receives the updater signing key and generates
       # `latest.json`, uploading assets to the pre-created Draft release ID so
       # existing Windows installs never receive an update until atomic Publish.
-      # COMPROMISE(019): mutable action tag pinned in 022; `releaseId` and
-      # `includeUpdaterJson: true` Draft upload inputs are configured
-      # provisionally and verified against upstream tauri-action source in 022.
+      # Verified against tauri-action@v0.6.2: `releaseId` skips `getOrCreateRelease`
+      # (leaving Draft/published state and release body untouched), while `tagName`
+      # rewrites Draft `/download/untagged-.../` asset URLs to `/download/<tag>/`
+      # and `releaseBody` populates `latest.json`'s `notes` field.
       - name: Build and upload Windows release assets
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: ${{ needs.preflight.outputs.tag }}
+          releaseBody: ${{ steps.notes.outputs.body }}
           args: --target x86_64-pc-windows-msvc
           includeUpdaterJson: true
 
@@ -456,24 +460,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: refs/tags/${{ needs.preflight.outputs.tag }}
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-apple-darwin
 
-      # COMPROMISE(019): mutable tag; pinned to 40-char SHA in 022.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           key: aarch64-apple-darwin
@@ -482,21 +482,17 @@ jobs:
         run: npm ci
 
       # Track A macOS release: ad-hoc signed (`-`) with the no-updater config
-      # overlay so only the clean `.dmg` is produced and uploaded to the
-      # pre-created release ID with zero access to the Windows signing key.
-      # COMPROMISE(019): mutable action tag pinned in 022; `releaseId` Draft
-      # upload inputs are configured provisionally and verified against
-      # upstream tauri-action source in 022.
-      - name: Build and upload macOS release assets
-        uses: tauri-apps/tauri-action@v0
+      # overlay, built directly via the pinned local `@tauri-apps/cli` rather
+      # than `tauri-apps/tauri-action` (which unconditionally tars `.app` into
+      # `.app.tar.gz` and uploads it even when `createUpdaterArtifacts: false`).
+      # The `.dmg` is uploaded only after `verify-macos` passes strict deep
+      # signature verification.
+      - name: Build macOS release bundle
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           # Ad-hoc signature so Apple Silicon kernels execute the app bundle.
           APPLE_SIGNING_IDENTITY: '-'
-        with:
-          releaseId: ${{ needs.prepare-release.outputs.release_id }}
-          args: --target aarch64-apple-darwin --config src-tauri/tauri.conf.no-updater.json
-          includeUpdaterJson: false
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: npm run tauri -- build --target aarch64-apple-darwin --config src-tauri/tauri.conf.no-updater.json
 
       - name: Verify macOS bundle and ad-hoc signature
         shell: bash
@@ -515,6 +511,37 @@ jobs:
           fi
           "$PY" scripts/release_verify.py verify-macos \
             "src-tauri/target/aarch64-apple-darwin/release/bundle"
+
+      - name: Upload verified macOS disk image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          DMGS=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#DMGS[@]}" -eq 0 ]; then
+            echo "ERROR: No macOS .dmg installer found for upload." >&2
+            exit 1
+          fi
+          for dmg in "${DMGS[@]}"; do
+            "$PY" scripts/release_verify.py upload-release-asset \
+              --release-id "$RELEASE_ID" \
+              --file "$dmg" \
+              --content-type application/octet-stream
+          done
 
       - name: Generate and upload macOS SHA-256 checksums
         shell: bash

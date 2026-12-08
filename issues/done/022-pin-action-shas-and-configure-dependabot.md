@@ -21,12 +21,12 @@ Harden Orion's GitHub Actions supply chain (PRD Module 4 — Action Pinning & De
 
 ## Acceptance criteria
 
-- [ ] Every external `uses:` reference in `.github/workflows/ci.yml`, `.github/workflows/test-build.yml`, and `.github/workflows/release.yml` is pinned to a verified 40-character hexadecimal commit SHA resolved directly from upstream, with a trailing human-readable version comment
-- [ ] Upstream `tauri-apps/tauri-action` behavior at the pinned SHA is verified for uploading to a pre-created Draft `releaseId` with `includeUpdaterJson: true` on Windows and without updater JSON on macOS, and `.github/workflows/release.yml` matches the verified inputs
-- [ ] `.github/dependabot.yml` is added and configured for weekly `github-actions` ecosystem updates
-- [ ] Tests cover the new behavior through the module's interface (static contract tests enforce 40-char hex SHA pinning + version comments across all three workflows and validate `.github/dependabot.yml`) and pass in `ralph/check.sh`
-- [ ] All four resolved compromises from `016`, `018`, and `019` have their `COMPROMISE(` code markers removed and their status updated to `resolved` in `issues/compromises.md`
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(022)` in the code wherever it lives in code
+- [x] Every external `uses:` reference in `.github/workflows/ci.yml`, `.github/workflows/test-build.yml`, and `.github/workflows/release.yml` is pinned to a verified 40-character hexadecimal commit SHA resolved directly from upstream, with a trailing human-readable version comment
+- [x] Upstream `tauri-apps/tauri-action` behavior at the pinned SHA is verified for uploading to a pre-created Draft `releaseId` with `includeUpdaterJson: true` on Windows and without updater JSON on macOS, and `.github/workflows/release.yml` matches the verified inputs
+- [x] `.github/dependabot.yml` is added and configured for weekly `github-actions` ecosystem updates
+- [x] Tests cover the new behavior through the module's interface (static contract tests enforce 40-char hex SHA pinning + version comments across all three workflows and validate `.github/dependabot.yml`) and pass in `ralph/check.sh`
+- [x] All four resolved compromises from `016`, `018`, and `019` have their `COMPROMISE(` code markers removed and their status updated to `resolved` in `issues/compromises.md`
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(022)` in the code wherever it lives in code *(none introduced)*
 
 ## Human input needed
 
@@ -41,10 +41,10 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Mutable GitHub Action version tags in `.github/workflows/ci.yml` → verified 40-char commit SHAs with version comments (from `issues/016-vendor-integrity-checkers-and-harden-ci.md`)
-- [ ] [skipped] Mutable GitHub Action version tags in `.github/workflows/test-build.yml` → verified 40-char commit SHAs with version comments (from `issues/018-secret-free-test-build-and-macos-verify.md`)
-- [ ] [skipped] Mutable GitHub Action version tags in `.github/workflows/release.yml` → verified 40-char commit SHAs with version comments (from `issues/019-gated-four-stage-release-pipeline.md`)
-- [ ] [decision] Provisional `tauri-action` Draft `releaseId` + `includeUpdaterJson: true` inputs → verified against pinned upstream `tauri-apps/tauri-action` commit (from `issues/019-gated-four-stage-release-pipeline.md`)
+- [x] [skipped] Mutable GitHub Action version tags in `.github/workflows/ci.yml` → verified 40-char commit SHAs with version comments (from `issues/016-vendor-integrity-checkers-and-harden-ci.md`)
+- [x] [skipped] Mutable GitHub Action version tags in `.github/workflows/test-build.yml` → verified 40-char commit SHAs with version comments (from `issues/018-secret-free-test-build-and-macos-verify.md`)
+- [x] [skipped] Mutable GitHub Action version tags in `.github/workflows/release.yml` → verified 40-char commit SHAs with version comments (from `issues/019-gated-four-stage-release-pipeline.md`)
+- [x] [decision] Provisional `tauri-action` Draft `releaseId` + `includeUpdaterJson: true` inputs → verified against pinned upstream `tauri-apps/tauri-action` commit (from `issues/019-gated-four-stage-release-pipeline.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

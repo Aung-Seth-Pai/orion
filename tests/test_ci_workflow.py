@@ -36,8 +36,22 @@ from workflow_yaml import load_yaml_file, load_yaml_text  # noqa: E402
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 TEST_BUILD_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "test-build.yml"
 RELEASE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "release.yml"
+DEPENDABOT_CONFIG_PATH = REPO_ROOT / ".github" / "dependabot.yml"
 TAURI_CONF_PATH = REPO_ROOT / "src-tauri" / "tauri.conf.json"
 NO_UPDATER_OVERLAY_PATH = REPO_ROOT / "src-tauri" / "tauri.conf.no-updater.json"
+
+ALL_WORKFLOW_PATHS = (
+    CI_WORKFLOW_PATH,
+    TEST_BUILD_WORKFLOW_PATH,
+    RELEASE_WORKFLOW_PATH,
+)
+
+PINNED_ACTION_RE = re.compile(
+    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$"
+)
+USES_LINE_WITH_COMMENT_RE = re.compile(
+    r"^\s*(?:-\s+)?uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40})\s+#\s+\S+"
+)
 
 EXPECTED_UPDATER_ENDPOINT = (
     "https://github.com/Aung-Seth-Pai/orion/releases/latest/download/latest.json"
@@ -289,32 +303,49 @@ class TestTestBuildWorkflowContracts(unittest.TestCase):
         platform_input = triggers["workflow_dispatch"]["inputs"]["platform"]
         self.assertEqual(platform_input.get("options"), ["macos", "windows", "both"])
 
-        tauri_steps = [
+        # test-build must invoke the pinned local @tauri-apps/cli directly rather than
+        # tauri-apps/tauri-action (which unconditionally tars macOS `.app` into `.app.tar.gz`
+        # even when bundle.createUpdaterArtifacts is false).
+        tauri_action_steps = [
             s
             for s in self.steps
             if isinstance(s, dict)
             and str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
         ]
-        self.assertEqual(len(tauri_steps), 1, "test-build.yml must have one tauri-action build step")
-        tauri_step = tauri_steps[0]
+        self.assertEqual(
+            tauri_action_steps,
+            [],
+            "test-build.yml must build directly with @tauri-apps/cli instead of tauri-action "
+            "so macOS never gets an unsolicited .app.tar.gz archive",
+        )
 
-        args = str(tauri_step.get("with", {}).get("args", ""))
+        build_steps = [
+            s
+            for s in self.steps
+            if isinstance(s, dict)
+            and re.search(r"\bnpm run tauri\s+--\s+build\b", str(s.get("run", "")))
+        ]
+        self.assertEqual(len(build_steps), 1, "test-build.yml must have one direct tauri build step")
+        build_step = build_steps[0]
+        build_cmd = str(build_step.get("run", ""))
+
         self.assertRegex(
-            args,
+            build_cmd,
             r"(?:--config|-c)\s+src-tauri/tauri\.conf\.no-updater\.json\b",
-            "tauri-action build step must pass src-tauri/tauri.conf.no-updater.json on all platforms",
+            "tauri build step must pass src-tauri/tauri.conf.no-updater.json on all platforms",
         )
         self.assertIn(
             "--target ${{ matrix.target }}",
-            args,
-            "tauri-action build step must target matrix.target",
+            build_cmd,
+            "tauri build step must target matrix.target",
         )
 
-        env = tauri_step.get("env", {})
+        env = build_step.get("env", {})
         self.assertIsInstance(env, dict)
         signing_expr = str(env.get("APPLE_SIGNING_IDENTITY", ""))
         self.assertIn("macos-15", signing_expr)
         self.assertIn("'-'", signing_expr)
+        self.assertIn("TAURI_BUNDLER_DMG_IGNORE_CI", env)
         self.assertNotIn("TAURI_SIGNING_PRIVATE_KEY", env)
 
         all_runs = "\n".join(_step_commands(self.steps))
@@ -329,7 +360,7 @@ class TestTestBuildWorkflowContracts(unittest.TestCase):
     def test_runs_macos_bundle_verification_before_artifact_upload_with_14_day_retention(
         self,
     ) -> None:
-        tauri_idx = None
+        build_idx = None
         verify_idx = None
         upload_idx = None
         for idx, step in enumerate(self.steps):
@@ -337,20 +368,20 @@ class TestTestBuildWorkflowContracts(unittest.TestCase):
                 continue
             uses = str(step.get("uses", ""))
             run_cmd = str(step.get("run", ""))
-            if uses.startswith("tauri-apps/tauri-action@"):
-                tauri_idx = idx
+            if re.search(r"\bnpm run tauri\s+--\s+build\b", run_cmd):
+                build_idx = idx
             if "scripts/release_verify.py" in run_cmd and "verify-macos" in run_cmd:
                 verify_idx = idx
             if uses.startswith("actions/upload-artifact@"):
                 upload_idx = idx
 
-        self.assertIsNotNone(tauri_idx, "expected tauri-action build step")
+        self.assertIsNotNone(build_idx, "expected direct tauri build step")
         self.assertIsNotNone(
             verify_idx,
             "test-build.yml must run scripts/release_verify.py verify-macos",
         )
         self.assertIsNotNone(upload_idx, "expected actions/upload-artifact step")
-        self.assertLess(tauri_idx, verify_idx, "macOS verification must run after tauri build")
+        self.assertLess(build_idx, verify_idx, "macOS verification must run after tauri build")
         self.assertLess(
             verify_idx,
             upload_idx,
@@ -906,22 +937,35 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
             all_runs = "\n".join(_step_commands(steps))
             self.assertRegex(all_runs, r"\bnpm ci\b", f"{job_name} must run npm ci")
 
-            tauri_steps = [
-                s
-                for s in steps
-                if str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
-            ]
-            self.assertEqual(len(tauri_steps), 1, f"{job_name} must have one tauri-action step")
-            tauri_with = tauri_steps[0].get("with", {})
-            self.assertEqual(
-                tauri_with.get("releaseId"),
-                "${{ needs.prepare-release.outputs.release_id }}",
-                f"{job_name} must upload to the pre-created release_id from Stage 3",
-            )
-            args = str(tauri_with.get("args", ""))
-            self.assertIn(f"--target {expected_target}", args)
-
             if job_name == "release-windows":
+                tauri_steps = [
+                    s
+                    for s in steps
+                    if str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
+                ]
+                self.assertEqual(
+                    len(tauri_steps),
+                    1,
+                    "release-windows must have one tauri-action step",
+                )
+                tauri_with = tauri_steps[0].get("with", {})
+                self.assertEqual(
+                    tauri_with.get("releaseId"),
+                    "${{ needs.prepare-release.outputs.release_id }}",
+                    "release-windows must upload to the pre-created release_id from Stage 3",
+                )
+                self.assertEqual(
+                    tauri_with.get("tagName"),
+                    "${{ needs.preflight.outputs.tag }}",
+                    "release-windows must pass tagName alongside releaseId so tauri-action "
+                    "rewrites Draft untagged asset URLs in latest.json to /download/<tag>/",
+                )
+                self.assertTrue(
+                    str(tauri_with.get("releaseBody", "")).strip(),
+                    "release-windows must pass releaseBody so latest.json carries release notes",
+                )
+                args = str(tauri_with.get("args", ""))
+                self.assertIn(f"--target {expected_target}", args)
                 self.assertIs(
                     tauri_with.get("includeUpdaterJson"),
                     True,
@@ -933,20 +977,46 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
                     "release-windows must not disable updater artifacts",
                 )
             else:
-                self.assertIs(
-                    tauri_with.get("includeUpdaterJson"),
-                    False,
-                    "release-macos must disable includeUpdaterJson",
+                # release-macos must build directly via @tauri-apps/cli rather than
+                # tauri-apps/tauri-action (which unconditionally tars `.app` into `.app.tar.gz`
+                # and uploads it even when createUpdaterArtifacts is false).
+                tauri_action_steps = [
+                    s
+                    for s in steps
+                    if str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
+                ]
+                self.assertEqual(
+                    tauri_action_steps,
+                    [],
+                    "release-macos must not use tauri-action (avoids unsolicited .app.tar.gz upload)",
                 )
+                mac_build_steps = [
+                    s
+                    for s in steps
+                    if re.search(r"\bnpm run tauri\s+--\s+build\b", str(s.get("run", "")))
+                ]
+                self.assertEqual(
+                    len(mac_build_steps),
+                    1,
+                    "release-macos must build directly via `npm run tauri -- build`",
+                )
+                mac_build_cmd = str(mac_build_steps[0].get("run", ""))
+                self.assertIn(f"--target {expected_target}", mac_build_cmd)
                 self.assertRegex(
-                    args,
+                    mac_build_cmd,
                     r"(?:--config|-c)\s+src-tauri/tauri\.conf\.no-updater\.json\b",
                     "release-macos must apply the no-updater config overlay",
                 )
+                mac_build_env = mac_build_steps[0].get("env", {})
                 self.assertEqual(
-                    tauri_steps[0].get("env", {}).get("APPLE_SIGNING_IDENTITY"),
+                    mac_build_env.get("APPLE_SIGNING_IDENTITY"),
                     "-",
                     "release-macos must apply ad-hoc signing identity '-'",
+                )
+                self.assertEqual(
+                    str(mac_build_env.get("TAURI_BUNDLER_DMG_IGNORE_CI", "")),
+                    "true",
+                    "release-macos must set TAURI_BUNDLER_DMG_IGNORE_CI='true' for CI DMG bundling",
                 )
 
     def test_stage_4_runs_post_build_verification_and_uploads_per_platform_checksums_to_prepared_release(
@@ -1017,14 +1087,22 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
             "post-build Windows verification/checksum steps must not reference signing secrets",
         )
 
-        # --- macOS Stage 4 verification & SHA256SUMS-macos.txt ---
-        mac_tauri_idx = find_step_index(
-            mac_steps, lambda s: str(s.get("uses", "")).startswith("tauri-apps/tauri-action@")
+        # --- macOS Stage 4 verification, .dmg upload, & SHA256SUMS-macos.txt ---
+        mac_build_idx = find_step_index(
+            mac_steps,
+            lambda s: re.search(r"\bnpm run tauri\s+--\s+build\b", str(s.get("run", "")))
+            is not None,
         )
         mac_verify_idx = find_step_index(
             mac_steps,
             lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
             and "verify-macos" in str(s.get("run", "")),
+        )
+        mac_dmg_upload_idx = find_step_index(
+            mac_steps,
+            lambda s: "scripts/release_verify.py" in str(s.get("run", ""))
+            and "upload-release-asset" in str(s.get("run", ""))
+            and ".dmg" in str(s.get("run", "")),
         )
         mac_sums_idx = find_step_index(
             mac_steps,
@@ -1038,10 +1116,14 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
             and "upload-release-asset" in str(s.get("run", ""))
             and "SHA256SUMS-macos.txt" in str(s.get("run", "")),
         )
-        self.assertIsNotNone(mac_tauri_idx)
+        self.assertIsNotNone(mac_build_idx)
         self.assertIsNotNone(
             mac_verify_idx,
             "release-macos must run scripts/release_verify.py verify-macos after build",
+        )
+        self.assertIsNotNone(
+            mac_dmg_upload_idx,
+            "release-macos must upload the verified .dmg via scripts/release_verify.py upload-release-asset",
         )
         self.assertIsNotNone(
             mac_sums_idx,
@@ -1051,21 +1133,121 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
             mac_upload_idx,
             "release-macos must upload SHA256SUMS-macos.txt to the prepared release ID",
         )
-        self.assertLess(mac_tauri_idx, mac_verify_idx)
+        self.assertLess(mac_build_idx, mac_verify_idx)
+        self.assertLess(
+            mac_verify_idx,
+            mac_dmg_upload_idx,
+            "release-macos must verify ad-hoc signature and bundle contents BEFORE uploading the .dmg",
+        )
         self.assertLessEqual(mac_verify_idx, mac_sums_idx)
         self.assertLessEqual(mac_sums_idx, mac_upload_idx)
 
-        mac_post_text = "\n".join(_step_commands(mac_steps[mac_tauri_idx + 1 :]))
+        mac_post_text = "\n".join(_step_commands(mac_steps[mac_build_idx + 1 :]))
         self.assertIn("aarch64-apple-darwin/release/bundle", mac_post_text)
         self.assertIn(".dmg", mac_post_text)
         self.assertNotIn("SHA256SUMS-windows.txt", mac_post_text)
 
-        mac_post_serialized = json.dumps(mac_steps[mac_tauri_idx + 1 :], sort_keys=True)
+        mac_post_serialized = json.dumps(mac_steps[mac_build_idx + 1 :], sort_keys=True)
         self.assertIn("needs.prepare-release.outputs.release_id", mac_post_serialized)
         self.assertIn("${{ github.token }}", mac_post_serialized)
 
         # Resolved COMPROMISE(019) deferral notes must be removed.
         self.assertNotIn("deferred to 020", self.raw_text)
+
+
+class TestSupplyChainAndDependabotContracts(unittest.TestCase):
+    def test_every_workflow_action_is_pinned_to_40_char_sha_with_version_comment(self) -> None:
+        total_actions = 0
+        for workflow_path in ALL_WORKFLOW_PATHS:
+            raw_text = workflow_path.read_text(encoding="utf-8")
+            workflow = load_yaml_file(workflow_path)
+            rel_path = workflow_path.relative_to(REPO_ROOT).as_posix()
+
+            # Check every parsed step `uses:` value across every job.
+            jobs = workflow.get("jobs", {})
+            self.assertIsInstance(jobs, dict, f"{rel_path} must define jobs")
+            parsed_uses: list[str] = []
+            for job in jobs.values():
+                if not isinstance(job, dict):
+                    continue
+                for step in job.get("steps", []):
+                    if isinstance(step, dict) and "uses" in step:
+                        uses_val = str(step["uses"])
+                        parsed_uses.append(uses_val)
+                        self.assertRegex(
+                            uses_val,
+                            PINNED_ACTION_RE,
+                            f"{rel_path}: action '{uses_val}' must be pinned to a 40-char lowercase hex commit SHA",
+                        )
+
+            self.assertGreater(
+                len(parsed_uses),
+                0,
+                f"{rel_path} must reference at least one GitHub Action",
+            )
+            total_actions += len(parsed_uses)
+
+            # Check every raw `uses:` line includes a human-readable trailing version comment.
+            raw_uses_lines = [
+                (lineno, line)
+                for lineno, line in enumerate(raw_text.splitlines(), start=1)
+                if re.match(r"^\s*(?:-\s+)?uses:\s*", line)
+            ]
+            self.assertEqual(
+                len(raw_uses_lines),
+                len(parsed_uses),
+                f"{rel_path}: parsed uses count mismatch with raw YAML lines",
+            )
+            for lineno, line in raw_uses_lines:
+                self.assertRegex(
+                    line,
+                    USES_LINE_WITH_COMMENT_RE,
+                    f"{rel_path}:{lineno}: uses line must pin a 40-char SHA with a trailing version comment: {line.strip()}",
+                )
+
+            # All 016 and 019 compromises (and mutable-tag 018 compromises) must be closed.
+            self.assertNotIn(
+                "COMPROMISE(016)",
+                raw_text,
+                f"{rel_path} must not retain resolved COMPROMISE(016) markers",
+            )
+            self.assertNotIn(
+                "COMPROMISE(019)",
+                raw_text,
+                f"{rel_path} must not retain resolved COMPROMISE(019) markers",
+            )
+            self.assertNotIn(
+                "pinned to 40-char SHA in 022",
+                raw_text,
+                f"{rel_path} must not retain resolved mutable-tag markers",
+            )
+
+        self.assertGreaterEqual(total_actions, 10)
+
+    def test_dependabot_config_monitors_github_actions_weekly(self) -> None:
+        self.assertTrue(
+            DEPENDABOT_CONFIG_PATH.is_file(),
+            ".github/dependabot.yml must exist to keep pinned GitHub Action SHAs current",
+        )
+        config = load_yaml_file(DEPENDABOT_CONFIG_PATH)
+        self.assertEqual(config.get("version"), 2, "dependabot.yml must use version: 2")
+        updates = config.get("updates")
+        self.assertIsInstance(updates, list)
+        gh_actions_entries = [
+            entry
+            for entry in updates
+            if isinstance(entry, dict) and entry.get("package-ecosystem") == "github-actions"
+        ]
+        self.assertEqual(
+            len(gh_actions_entries),
+            1,
+            "dependabot.yml must configure one github-actions update entry",
+        )
+        entry = gh_actions_entries[0]
+        self.assertEqual(entry.get("directory"), "/")
+        schedule = entry.get("schedule", {})
+        self.assertIsInstance(schedule, dict)
+        self.assertEqual(schedule.get("interval"), "weekly")
 
 
 class TestWorkflowYamlParser(unittest.TestCase):

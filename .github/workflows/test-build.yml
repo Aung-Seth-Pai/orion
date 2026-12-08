@@ -52,22 +52,18 @@ jobs:
     name: ${{ matrix.target }}
 
     steps:
-      # COMPROMISE(018): actions stay on mutable version tags until pinned to 40-char SHAs in 022.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
 
-      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
-      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           key: ${{ matrix.target }}
@@ -75,21 +71,22 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      # No tagName, so tauri-action builds and stops -- it creates no release.
+      # Build directly with the pinned local @tauri-apps/cli rather than
+      # tauri-apps/tauri-action (which unconditionally tars macOS `.app` into
+      # `.app.tar.gz` even when `bundle.createUpdaterArtifacts` is false).
       # The no-updater overlay disables `bundle.createUpdaterArtifacts` so test
       # builds require zero signing keys on any platform while leaving
       # `src-tauri/tauri.conf.json` unchanged for Windows auto-updater releases.
-      # COMPROMISE(018): mutable tag pinned in 022; no-updater bundle output on
-      # GitHub windows-latest and macos-15 runners is verified live in 023.
+      # COMPROMISE(018): no-updater bundle output on GitHub windows-latest and
+      # macos-15 runners is verified live in 023.
       - name: Build the app
-        uses: tauri-apps/tauri-action@v0
         env:
           # Same ad-hoc signature the real release uses. Without it the arm64
           # kernel refuses to execute the binary at all, so a test build without
           # it would fail to launch for a reason the real build would not have.
           APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-15' && '-' || '' }}
-        with:
-          args: --target ${{ matrix.target }} --config src-tauri/tauri.conf.no-updater.json
+          TAURI_BUNDLER_DMG_IGNORE_CI: ${{ matrix.platform == 'macos-15' && 'true' || '' }}
+        run: npm run tauri -- build --target ${{ matrix.target }} --config src-tauri/tauri.conf.no-updater.json
 
       # Confirm the .dmg is non-empty, no updater .tar.gz/.sig files were
       # emitted, and the .app passes strict deep `codesign` verification.
@@ -115,9 +112,8 @@ jobs:
       # The .app itself is not uploaded: GitHub zips artifacts, and a zip does
       # not preserve the symlinks inside a macOS bundle. The .dmg survives
       # because it is a single file.
-      # COMPROMISE(018): mutable tag; pinned to 40-char SHA in 022.
       - name: Collect the installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: orion-${{ matrix.name }}
           retention-days: 14
