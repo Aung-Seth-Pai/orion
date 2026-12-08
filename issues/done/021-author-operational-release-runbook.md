@@ -17,10 +17,10 @@ Author Orion's dedicated operational release runbook (PRD Module 5 — Release R
 
 ## Acceptance criteria
 
-- [ ] Dedicated release runbook exists in `docs/` (e.g. `docs/RELEASE_RUNBOOK.md`) covering all five required operational areas: optional `release`-environment secret migration, standard dual-platform release flow (through atomic Draft Publish), prerelease flow, staged single-platform dispatch and failure recovery, and Track A macOS verification
-- [ ] Every CLI command, workflow filename, dispatch input (`tag`, `platforms`), and artifact/checksum filename (`SHA256SUMS-windows.txt`, `SHA256SUMS-macos.txt`, `latest.json`) in the runbook matches the actual repository implementation verbatim
-- [ ] Tests cover the new behavior through the module's interface (automated check verifying the runbook exists and its referenced script/workflow paths and key operational sections stay valid) and pass in `ralph/check.sh`
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(021)` in the code wherever it lives in code
+- [x] Dedicated release runbook exists in `docs/` (e.g. `docs/RELEASE_RUNBOOK.md`) covering all five required operational areas: optional `release`-environment secret migration, standard dual-platform release flow (through atomic Draft Publish), prerelease flow, staged single-platform dispatch and failure recovery, and Track A macOS verification
+- [x] Every CLI command, workflow filename, dispatch input (`tag`, `platforms`), and artifact/checksum filename (`SHA256SUMS-windows.txt`, `SHA256SUMS-macos.txt`, `latest.json`) in the runbook matches the actual repository implementation verbatim
+- [x] Tests cover the new behavior through the module's interface (automated check verifying the runbook exists and its referenced script/workflow paths and key operational sections stay valid) and pass in `ralph/check.sh`
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(021)` in the code wherever it lives in code
 
 ## Compromises allowed
 
