@@ -23,12 +23,12 @@ Build Module 1 (Release Version & Preflight Tooling) as a zero-dependency, cross
 
 ## Acceptance criteria
 
-- [ ] The version-bump CLI accepts valid `X.Y.Z` and `X.Y.Z-prerelease` inputs, rejects leading `v` and invalid semver with non-zero exit, and surgically updates all five version-bearing files while preserving unrelated keys, formatting, and line endings
-- [ ] `package-lock.json` in the repository is synced to `0.5.0` (both top-level `version` and `packages[""].version`), and running the preflight CLI against the live repo with `v0.5.0` exits 0
-- [ ] The preflight CLI validates strict `v*` semver tag syntax, detects prerelease suffixes (`-rc.1`, `-beta.2`, etc.), fails with clear per-file diagnostics if any single manifest or lockfile disagrees with the tag, and fails if `RELEASE_NOTES.md` is missing, empty, or does not contain the exact `v*` tag on its first non-empty line
-- [ ] `ralph/check_map.py` runs cleanly with no unexpected unmapped-file warnings for the new tooling scripts
-- [ ] Tests cover the new behavior through the module's interface (isolated fixture tests for valid/invalid semver & tags, prerelease detection, surgical bump formatting/line-ending preservation, drift detection per file, and release notes validation) and pass in `ralph/check.sh`
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(017)` in the code wherever it lives in code
+- [x] The version-bump CLI accepts valid `X.Y.Z` and `X.Y.Z-prerelease` inputs, rejects leading `v` and invalid semver with non-zero exit, and surgically updates all five version-bearing files while preserving unrelated keys, formatting, and line endings
+- [x] `package-lock.json` in the repository is synced to `0.5.0` (both top-level `version` and `packages[""].version`), and running the preflight CLI against the live repo with `v0.5.0` exits 0
+- [x] The preflight CLI validates strict `v*` semver tag syntax, detects prerelease suffixes (`-rc.1`, `-beta.2`, etc.), fails with clear per-file diagnostics if any single manifest or lockfile disagrees with the tag, and fails if `RELEASE_NOTES.md` is missing, empty, or does not contain the exact `v*` tag on its first non-empty line
+- [x] `ralph/check_map.py` runs cleanly with no unexpected unmapped-file warnings for the new tooling scripts
+- [x] Tests cover the new behavior through the module's interface (isolated fixture tests for valid/invalid semver & tags, prerelease detection, surgical bump formatting/line-ending preservation, drift detection per file, and release notes validation) and pass in `ralph/check.sh`
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(017)` in the code wherever it lives in code
 
 ## Compromises allowed
 

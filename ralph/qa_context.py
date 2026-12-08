@@ -30,7 +30,7 @@ TEST_PATH = re.compile(
 )
 SOURCE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".rb", ".java", ".kt",
               ".cs", ".ex", ".exs", ".php", ".swift", ".scala", ".sql", ".sh", ".vue", ".svelte"}
-SKIP_PREFIXES = ("ralph/", "issues/", "docs/", "qa/", ".github/", ".agents/", ".gemini/", ".claude/")
+SKIP_PREFIXES = ("ralph/", "scripts/", "issues/", "docs/", "qa/", ".github/", ".agents/", ".gemini/", ".claude/")
 
 # Test-name extractors, by file extension. Each returns names as they'd be cited: file::name
 NAME_PATTERNS = {

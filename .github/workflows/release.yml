@@ -20,6 +20,9 @@ on:
         options: [both, windows, macos]
 
 jobs:
+  # COMPROMISE(017): Remote git tag existence and origin/main commit-ancestry
+  # verification plus Module 1 preflight invocation are not yet wired into
+  # release.yml; resolved in issues/019-gated-four-stage-release-pipeline.md.
   # The matrix is built here rather than filtered with a job-level `if`, because
   # the `matrix` context is not available to one -- the condition would read as
   # empty and silently skip every job. A tag push supplies no inputs and falls
