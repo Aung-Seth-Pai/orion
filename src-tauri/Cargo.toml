@@ -1,6 +1,6 @@
 [package]
 name = "orion"
-version = "0.5.0"
+version = "0.6.0"
 description = "Orion - a context-switching and focus workspace"
 edition = "2021"
 
