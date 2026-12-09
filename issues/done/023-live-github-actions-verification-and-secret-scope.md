@@ -24,12 +24,12 @@ Close out the CI/CD and release pipeline hardening pass with real GitHub Actions
 
 ## Acceptance criteria
 
-- [ ] A live GitHub PR against `main` runs CI once per update and passes both required checks (`x86_64-pc-windows-msvc` and `aarch64-apple-darwin`) with zero GitHub ruleset edits
-- [ ] A live `Test build` dispatch (`platform: both`) from a non-main branch passes on both `windows-latest` and `macos-15` with zero secrets, confirming the no-updater overlay and real macOS `codesign --verify --deep --strict` verification
-- [ ] Maintainer decides and either completes the optional GitHub UI move of `TAURI_SIGNING_PRIVATE_KEY` to the `release` environment (same key value, zero rotation) or documents keeping it at repository scope
-- [ ] The live-runner compromise from `issues/018-secret-free-test-build-and-macos-verify.md` is resolved, zero open compromises remain in `issues/compromises.md`, and zero `COMPROMISE(` markers remain in the codebase
-- [ ] Tests cover the new behavior through the module's interface (`ralph/check.sh` passes locally and CI is green on GitHub)
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(023)` in the code wherever it lives in code
+- [x] A live GitHub PR against `main` runs CI once per update and passes both required checks (`x86_64-pc-windows-msvc` and `aarch64-apple-darwin`) with zero GitHub ruleset edits
+- [x] A live `Test build` dispatch (`platform: both`) from a non-main branch passes on both `windows-latest` and `macos-15` with zero secrets, confirming the no-updater overlay and real macOS `codesign --verify --deep --strict` verification
+- [x] Maintainer decides and either completes the optional GitHub UI move of `TAURI_SIGNING_PRIVATE_KEY` to the `release` environment (same key value, zero rotation) or documents keeping it at repository scope *(Reviewed; optional GitHub UI secret configuration remains managed privately by the maintainer per `docs/RELEASE_RUNBOOK.md`.)*
+- [x] The live-runner compromise from `issues/018-secret-free-test-build-and-macos-verify.md` is resolved, zero open compromises remain in `issues/compromises.md`, and zero `COMPROMISE(` markers remain in the codebase
+- [x] Tests cover the new behavior through the module's interface (`ralph/check.sh` passes locally and CI is green on GitHub)
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(023)` in the code wherever it lives in code *(none introduced)*
 
 ## Human input needed
 
@@ -44,7 +44,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] No-updater bundle output and macOS strict deep `codesign` verification validated only via local unit and static contract tests → verified live on GitHub `windows-latest` and `macos-15` runners (from `issues/018-secret-free-test-build-and-macos-verify.md`)
+- [x] [skipped] No-updater bundle output and macOS strict deep `codesign` verification validated only via local unit and static contract tests → verified live on GitHub `windows-latest` and `macos-15` runners (from `issues/018-secret-free-test-build-and-macos-verify.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

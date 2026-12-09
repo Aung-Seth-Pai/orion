@@ -35,9 +35,6 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-# COMPROMISE(018): Default strict deep `codesign` verification is validated via
-# local mocked unit tests on Windows and verified live on GitHub's `macos-15`
-# runner in issues/023-live-github-actions-verification-and-secret-scope.md.
 DEFAULT_CODESIGN_CMD = ("codesign", "--verify", "--deep", "--strict", "--verbose=2")
 
 UNEXPECTED_MACOS_UPDATER_SUFFIXES = (".tar.gz", ".tgz", ".sig")

@@ -77,8 +77,6 @@ jobs:
       # The no-updater overlay disables `bundle.createUpdaterArtifacts` so test
       # builds require zero signing keys on any platform while leaving
       # `src-tauri/tauri.conf.json` unchanged for Windows auto-updater releases.
-      # COMPROMISE(018): no-updater bundle output on GitHub windows-latest and
-      # macos-15 runners is verified live in 023.
       - name: Build the app
         env:
           # Same ad-hoc signature the real release uses. Without it the arm64
@@ -90,8 +88,6 @@ jobs:
 
       # Confirm the .dmg is non-empty, no updater .tar.gz/.sig files were
       # emitted, and the .app passes strict deep `codesign` verification.
-      # COMPROMISE(018): real Apple Silicon `codesign` execution is verified
-      # live on GitHub's macos-15 runner in 023.
       - name: Verify macOS bundle and ad-hoc signature
         if: matrix.platform == 'macos-15'
         shell: bash
