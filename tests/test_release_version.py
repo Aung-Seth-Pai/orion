@@ -413,21 +413,24 @@ class TestReleasePreflightCli(unittest.TestCase):
 
 
 class TestLiveRepoParityAndMapCoverage(unittest.TestCase):
-    def test_live_repo_is_synced_to_v0_5_0_and_passes_preflight(self) -> None:
+    def test_live_repo_is_synced_and_passes_preflight(self) -> None:
+        pkg_data = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+        expected_version = pkg_data["version"]
+        expected_tag = f"v{expected_version}"
         lock_data = json.loads((REPO_ROOT / "package-lock.json").read_text(encoding="utf-8"))
-        self.assertEqual(lock_data["version"], "0.5.0")
-        self.assertEqual(lock_data["packages"][""]["version"], "0.5.0")
+        self.assertEqual(lock_data["version"], expected_version)
+        self.assertEqual(lock_data["packages"][""]["version"], expected_version)
 
-        res = _run_cli("preflight", "v0.5.0", "--json")
+        res = _run_cli("preflight", expected_tag, "--json")
         self.assertEqual(
             res.returncode,
             0,
-            f"live repo preflight v0.5.0 failed:\nstdout={res.stdout}\nstderr={res.stderr}",
+            f"live repo preflight {expected_tag} failed:\nstdout={res.stdout}\nstderr={res.stderr}",
         )
         payload = json.loads(res.stdout)
-        self.assertEqual(payload["tag"], "v0.5.0")
-        self.assertEqual(payload["version"], "0.5.0")
-        self.assertIs(payload["prerelease"], False)
+        self.assertEqual(payload["tag"], expected_tag)
+        self.assertEqual(payload["version"], expected_version)
+        self.assertIs(payload["prerelease"], "-" in expected_version)
 
     def test_check_map_reports_no_unmapped_source_warnings_for_release_tooling(self) -> None:
         self.assertTrue(

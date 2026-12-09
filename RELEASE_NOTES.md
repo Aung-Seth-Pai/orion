@@ -1,42 +1,18 @@
-Orion v0.5.0 — Backups can be encrypted.
+Orion v0.6.0 — Security hardening, masked secrets, and verifiable releases.
 
-Install over your existing copy. Your data, workspaces, resources, scripts and timers are untouched.
+Install over your existing copy. Your data, workspaces, resources, scripts, and timers are untouched.
 
-## Your backup no longer has to be readable
+## Workspace secrets stay hidden by default
 
-**Settings → Data → Export data backup** now offers you a password, and offers it before anything is written.
+Environment variables in **Env Vars** are now masked by default so API keys, tokens, and database URIs aren't exposed when screen-sharing or working around others. Each row includes an eye toggle to reveal or re-hide its value individually.
 
-The reason is the environment variables. A backup has always included their values — the API keys and database URIs you store per workspace — and it wrote them in clear text, into exactly the kind of file that ends up on a USB stick, in a sync folder, or attached to an email. Anyone who held the file held the keys.
+## Tighter desktop security & safer Windows launching
 
-With a password, the file is encrypted with **AES-256-GCM**, and the key is derived from your password using **Argon2id**, deliberately tuned to take about half a second. You notice that once; someone trying millions of guesses notices it a great deal more.
+- **Strict Content Security Policy:** All three Orion windows (`main`, `spotlight`, `alert`) now enforce a strict CSP disallowing remote scripts and `unsafe-eval`.
+- **Rust-owned backup saving:** Exporting a backup now saves directly through the Rust backend rather than broad frontend filesystem write permissions.
+- **Shell-free Windows launchers:** Default-browser URLs and fallback IDE launches on Windows no longer route paths or URLs through `cmd /C`, so links containing `&` and folders like `C:\Projects\R&D` open safely without shell parsing issues.
 
-Beyond confidentiality, the file now carries an authentication tag covering both the data and the encryption settings. A backup that has been altered, truncated or damaged in transit is refused outright, rather than restoring part of itself and leaving you to work out which part.
+## Cleaner, verifiable releases
 
-## It still crosses between Windows and macOS
-
-An encrypted backup exported on a Mac imports on Windows, and the other way round. The settings needed to derive the key travel inside the file, so it also opens on a computer faster or slower than the one that wrote it.
-
-The file is still a `.json` file, so every sync tool, file picker and save dialog behaves exactly as before.
-
-## Smaller things
-
-- Choosing a backup file now tells Orion whether it needs a password, so you are asked up front rather than after a failure.
-- A wrong password asks again instead of making you pick the file a second time, and nothing in your current setup is touched until the password is right.
-- Exporting without a password is still available, and says plainly what it means rather than leaving you to infer it.
-- Backups written by v0.4.0 and earlier import unchanged.
-
-## One thing to be clear about
-
-**A lost password cannot be recovered.** There is no reset, no recovery code, and no key held anywhere else — which is precisely what makes the encryption worth having. Keep it in a password manager.
-
-## Coming
-
-macOS support is built and is being tested on real hardware. It is not in this release. When it lands, the same backup file — encrypted or not — will carry a setup between a Windows machine and a Mac in either direction, with anything the other platform cannot run kept intact rather than dropped.
-
-## Upgrading
-
-Install over your existing copy, or let the in-app updater offer it to you.
-
----
-
-*Windows SmartScreen may warn on this installer — it is an indie build without a code-signing certificate. Click **More info** → **Run anyway**.*
+- **Per-platform SHA-256 checksums:** Every release now includes `SHA256SUMS-windows.txt` and `SHA256SUMS-macos.txt` so you can verify installer integrity before installing.
+- **Cleaner macOS downloads:** Apple Silicon macOS releases now ship only the verified ad-hoc signed `.dmg` and checksum file without unused updater archives.
