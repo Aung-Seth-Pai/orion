@@ -11,7 +11,22 @@ export CI=true   # stops many tools from entering watch mode or prompting
 steps=0
 step() { steps=$((steps + 1)); echo "==> $*"; "$@"; }
 
+PY=""
+for cand in python3 python py; do
+  if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+    PY="$cand"
+    break
+  fi
+done
+if [ -z "$PY" ]; then
+  echo "Missing dependency: Python 3.8+ (tried python3, python and py)." >&2
+  exit 1
+fi
+
 # --- steps (filled in by setup; add more as the project grows) ---
+step "$PY" ralph/expectations.py check
+step "$PY" ralph/check_map.py
+step "$PY" -m unittest discover -s tests -p "test_*.py" -v
 step npm run build
 step npm test
 step cargo test --manifest-path src-tauri/Cargo.toml --lib --tests

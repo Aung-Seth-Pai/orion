@@ -1,8 +1,17 @@
 name: Release Orion
 
-# A tag builds and publishes every platform. A manual run can publish a subset,
-# which is what makes a staged release possible: ship the platform that has been
-# tested, then add the other one to the same release once it has been.
+# Four-stage gated release pipeline:
+#   1. preflight       (Linux, read-only, zero secrets)
+#   2. verify          (selected platform(s), read-only, zero secrets)
+#   3. prepare-release (Linux, `release` environment, contents: write)
+#   4. release-windows / release-macos (`release` environment, contents: write)
+#
+# Admin-pushed `v*` tags verify and build both platforms into a single Draft
+# GitHub Release so parallel runners never race and Windows auto-updater users
+# never see `latest.json` until a human inspects the Draft and clicks Publish.
+# Manual dispatch requires an already-existing `v*` tag on `origin/main` so
+# staged single-platform publishing or single-platform retries always build the
+# exact tagged commit and reuse an existing Draft or published release safely.
 on:
   push:
     tags:
@@ -10,107 +19,556 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release, e.g. v0.4.0. Created if it does not exist.'
+        description: 'Existing v* release tag to verify and publish (e.g. v0.6.0). Must already exist on origin/main.'
         required: true
         type: string
       platforms:
-        description: Which platforms to publish
+        description: Which platforms to verify and publish
         type: choice
         default: both
         options: [both, windows, macos]
 
+permissions:
+  contents: read
+
 jobs:
-  # The matrix is built here rather than filtered with a job-level `if`, because
-  # the `matrix` context is not available to one -- the condition would read as
-  # empty and silently skip every job. A tag push supplies no inputs and falls
-  # through to both platforms.
-  choose:
+  preflight:
+    name: Preflight
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.pick.outputs.matrix }}
-      tag: ${{ steps.pick.outputs.tag }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      matrix: ${{ steps.check.outputs.matrix }}
+      run_windows: ${{ steps.check.outputs.run_windows }}
+      run_macos: ${{ steps.check.outputs.run_macos }}
     steps:
-      - id: pick
-        shell: bash
-        run: |
-          win='{"platform":"windows-latest","target":"x86_64-pc-windows-msvc","updater_json":true}'
-          mac='{"platform":"macos-15","target":"aarch64-apple-darwin","updater_json":false}'
-          case "${{ inputs.platforms }}" in
-            windows) include="[$win]" ;;
-            macos)   include="[$mac]" ;;
-            *)       include="[$win,$mac]" ;;
-          esac
-          echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
-          echo "tag=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Full history is required for origin/main ancestry and ralph/check_map.py.
+          fetch-depth: 0
 
-  release:
-    needs: choose
-    permissions:
-      contents: write
+      - name: Validate tag, main ancestry, manifests, release notes, and repo integrity
+        id: check
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TARGET_TAG="$INPUT_TAG"
+          else
+            TARGET_TAG="$GITHUB_REF_NAME"
+          fi
+
+          if ! [[ "$TARGET_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: release tag '${TARGET_TAG}' is not a valid vX.Y.Z[-prerelease] tag." >&2
+            exit 1
+          fi
+
+          # Confirm the exact tag ref exists on origin (never create missing tags).
+          REMOTE_REFS="$(git ls-remote --tags origin "refs/tags/${TARGET_TAG}")"
+          if ! printf '%s\n' "$REMOTE_REFS" | awk -v ref="refs/tags/${TARGET_TAG}" '$2 == ref { found=1 } END { exit !found }'; then
+            echo "ERROR: tag 'refs/tags/${TARGET_TAG}' does not exist on origin. Push an admin-created tag first." >&2
+            exit 1
+          fi
+
+          # Fetch exact tag ref and origin/main, then check out the exact tagged commit.
+          git fetch --force origin \
+            "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}" \
+            "+refs/heads/main:refs/remotes/origin/main"
+          TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${TARGET_TAG}")"
+          git checkout --detach "$TAG_COMMIT"
+
+          # Verify the tagged commit is an ancestor of origin/main.
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" refs/remotes/origin/main; then
+            echo "ERROR: tag '${TARGET_TAG}' (${TAG_COMMIT}) is not an ancestor of origin/main." >&2
+            exit 1
+          fi
+
+          # Validate manifest/lockfile parity, RELEASE_NOTES.md line 1, and prerelease flag.
+          python3 scripts/release_version.py preflight "$TARGET_TAG" --github-output "$GITHUB_OUTPUT"
+
+          # Verify expectations pins and vendored system-map citations on the tagged commit.
+          python3 ralph/expectations.py check
+          python3 ralph/check_map.py
+
+          win='{"platform":"windows-latest","target":"x86_64-pc-windows-msvc"}'
+          mac='{"platform":"macos-15","target":"aarch64-apple-darwin"}'
+          PLATFORMS="${INPUT_PLATFORMS:-both}"
+          case "$PLATFORMS" in
+            windows)
+              include="[$win]"
+              run_windows="true"
+              run_macos="false"
+              ;;
+            macos)
+              include="[$mac]"
+              run_windows="false"
+              run_macos="true"
+              ;;
+            both)
+              include="[$win,$mac]"
+              run_windows="true"
+              run_macos="true"
+              ;;
+            *)
+              echo "ERROR: unsupported platforms selection '${PLATFORMS}'." >&2
+              exit 1
+              ;;
+          esac
+
+          echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
+          echo "run_windows=$run_windows" >> "$GITHUB_OUTPUT"
+          echo "run_macos=$run_macos" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: preflight
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.choose.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
-    name: ${{ matrix.target }}
-
+    name: Verify (${{ matrix.target }})
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ needs.preflight.outputs.tag }}
+          # Full history is required so Python unit tests invoking check_map.py succeed.
+          fetch-depth: 0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
+          cache: npm
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
-      # Read from a file rather than inlined here, so the notes can be written
-      # with the release they describe instead of editing the workflow each time.
-      # The heredoc form is required: the notes are multi-line, and a bare
-      # assignment would truncate at the first newline.
-      - name: Load release notes
+      - name: Build the frontend
+        run: npm run build
+
+      - name: Test the frontend
+        run: npm test
+
+      - name: Test repository tooling and workflow contracts
+        shell: bash
+        run: |
+          PY=""
+          for cand in python3 python py; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          "$PY" -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Test the backend
+        working-directory: src-tauri
+        run: cargo test --lib --tests --target ${{ matrix.target }}
+
+      - name: Lint the backend
+        working-directory: src-tauri
+        run: cargo clippy --lib --all-targets --target ${{ matrix.target }} -- -D warnings
+
+  prepare-release:
+    needs: [preflight, verify]
+    name: Prepare Release
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.prepare.outputs.release_id }}
+      release_url: ${{ steps.prepare.outputs.release_url }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ needs.preflight.outputs.tag }}
+
+      - name: Create or reuse single GitHub Release
+        id: prepare
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from __future__ import annotations
+
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          api_url = os.environ["GITHUB_API_URL"].rstrip("/")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          tag = os.environ["RELEASE_TAG"]
+          prerelease = os.environ["IS_PRERELEASE"].strip().lower() == "true"
+          github_output = Path(os.environ["GITHUB_OUTPUT"])
+
+          notes_path = Path("RELEASE_NOTES.md")
+          if not notes_path.is_file():
+              print("ERROR: RELEASE_NOTES.md not found at checked-out tag.", file=sys.stderr)
+              sys.exit(1)
+          body = notes_path.read_text(encoding="utf-8-sig")
+          release_name = f"Orion {tag}"
+
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "orion-release-pipeline",
+          }
+
+          def api_request(method: str, path: str, payload: dict | None = None) -> object:
+              data = None
+              req_headers = dict(headers)
+              if payload is not None:
+                  data = json.dumps(payload).encode("utf-8")
+                  req_headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(
+                  f"{api_url}{path}",
+                  data=data,
+                  headers=req_headers,
+                  method=method,
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", errors="replace")
+                  print(
+                      f"ERROR: GitHub API {method} {path} failed with HTTP {exc.code}: {detail}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+          # List releases (includes drafts when authenticated with contents: write)
+          # because GET /releases/tags/{tag} returns 404 for Draft releases.
+          published_match = None
+          draft_match = None
+          for page in range(1, 51):
+              items = api_request("GET", f"/repos/{repo}/releases?per_page=100&page={page}")
+              if not isinstance(items, list) or not items:
+                  break
+              for rel in items:
+                  if rel.get("tag_name") != tag:
+                      continue
+                  if rel.get("draft") is False and published_match is None:
+                      published_match = rel
+                  elif rel.get("draft") is True and draft_match is None:
+                      draft_match = rel
+              if len(items) < 100:
+                  break
+
+          if published_match is not None:
+              release = published_match
+              print(
+                  f"Reusing already-published release id={release['id']} for {tag} "
+                  "(preserving published state and existing release notes)."
+              )
+          elif draft_match is not None:
+              rid = draft_match["id"]
+              release = api_request(
+                  "PATCH",
+                  f"/repos/{repo}/releases/{rid}",
+                  {
+                      "name": release_name,
+                      "body": body,
+                      "draft": True,
+                      "prerelease": prerelease,
+                  },
+              )
+              print(
+                  f"Reusing existing Draft release id={release['id']} for {tag} "
+                  "(refreshed body and prerelease flag)."
+              )
+          else:
+              release = api_request(
+                  "POST",
+                  f"/repos/{repo}/releases",
+                  {
+                      "tag_name": tag,
+                      "name": release_name,
+                      "body": body,
+                      "draft": True,
+                      "prerelease": prerelease,
+                  },
+              )
+              print(
+                  f"Created single Draft release id={release['id']} for {tag} "
+                  f"(prerelease={prerelease})."
+              )
+
+          with open(github_output, "ab") as fh:
+              fh.write(f"release_id={release['id']}\n".encode("utf-8"))
+              fh.write(f"release_url={release.get('html_url', '')}\n".encode("utf-8"))
+          PY
+
+  release-windows:
+    needs: [preflight, prepare-release]
+    if: needs.preflight.outputs.run_windows == 'true'
+    name: Release Windows (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ needs.preflight.outputs.tag }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: x86_64-pc-windows-msvc
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Load release notes for updater manifest
         id: notes
         shell: bash
         run: |
-          if [ -f RELEASE_NOTES.md ]; then
-            {
-              echo 'body<<ORION_NOTES_EOF'
-              cat RELEASE_NOTES.md
-              echo 'ORION_NOTES_EOF'
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "body=Orion release. Download the installer for your platform below." >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          {
+            echo 'body<<ORION_NOTES_EOF'
+            cat RELEASE_NOTES.md
+            printf '\nORION_NOTES_EOF\n'
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Build and Release Tauri app
-        uses: tauri-apps/tauri-action@v0
+      # Windows exclusively receives the updater signing key and generates
+      # `latest.json`, uploading assets to the pre-created Draft release ID so
+      # existing Windows installs never receive an update until atomic Publish.
+      # Verified against tauri-action@v0.6.2: `releaseId` skips `getOrCreateRelease`
+      # (leaving Draft/published state and release body untouched), while `tagName`
+      # rewrites Draft `/download/untagged-.../` asset URLs to `/download/<tag>/`
+      # and `releaseBody` populates `latest.json`'s `notes` field.
+      - name: Build and upload Windows release assets
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-          # An ad-hoc signature, not a Developer ID. This is not notarization
-          # and does not get past Gatekeeper, but the arm64 kernel refuses to
-          # execute a binary with no signature at all, so without it the .app
-          # fails to launch rather than merely warning.
-          APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-15' && '-' || '' }}
         with:
-          tagName: ${{ needs.choose.outputs.tag }}
-          releaseName: "Orion ${{ needs.choose.outputs.tag }}"
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: ${{ needs.preflight.outputs.tag }}
           releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: false
-          args: --target ${{ matrix.target }}
-          # Windows owns latest.json, because Windows is the platform the in-app
-          # updater serves. The macOS build is deliberately left out of it: the
-          # app is unsigned, so the updater would download the archive,
-          # Gatekeeper would quarantine it, and the in-place replacement would
-          # fail. Advertising an update path that cannot complete is worse than
-          # having none. macOS users update by downloading the new .dmg, which
-          # the README explains. Revisit if the app is ever notarized.
-          includeUpdaterJson: ${{ matrix.updater_json }}
+          args: --target x86_64-pc-windows-msvc
+          includeUpdaterJson: true
+
+      - name: Verify Windows bundle and updater manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python py; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          UPDATER_JSON="$RUNNER_TEMP/latest.json"
+          "$PY" scripts/release_verify.py download-release-asset \
+            --release-id "$RELEASE_ID" \
+            --name latest.json \
+            --output "$UPDATER_JSON"
+          "$PY" scripts/release_verify.py verify-windows \
+            "src-tauri/target/x86_64-pc-windows-msvc/release/bundle" \
+            --expected-version "$RELEASE_VERSION" \
+            --updater-json "$UPDATER_JSON"
+
+      - name: Generate and upload Windows SHA-256 checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python py; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          INSTALLERS=(
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          )
+          if [ "${#INSTALLERS[@]}" -eq 0 ]; then
+            echo "ERROR: No Windows installer files (.msi/.exe) found for checksums." >&2
+            exit 1
+          fi
+          SUMS_FILE="$RUNNER_TEMP/SHA256SUMS-windows.txt"
+          "$PY" scripts/release_verify.py checksums --output "$SUMS_FILE" "${INSTALLERS[@]}"
+          "$PY" scripts/release_verify.py upload-release-asset \
+            --release-id "$RELEASE_ID" \
+            --file "$SUMS_FILE"
+
+  release-macos:
+    needs: [preflight, prepare-release]
+    if: needs.preflight.outputs.run_macos == 'true'
+    name: Release macOS (aarch64-apple-darwin)
+    runs-on: macos-15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ needs.preflight.outputs.tag }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: aarch64-apple-darwin
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Track A macOS release: ad-hoc signed (`-`) with the no-updater config
+      # overlay, built directly via the pinned local `@tauri-apps/cli` rather
+      # than `tauri-apps/tauri-action` (which unconditionally tars `.app` into
+      # `.app.tar.gz` and uploads it even when `createUpdaterArtifacts: false`).
+      # The `.dmg` is uploaded only after `verify-macos` passes strict deep
+      # signature verification.
+      - name: Build macOS release bundle
+        env:
+          # Ad-hoc signature so Apple Silicon kernels execute the app bundle.
+          APPLE_SIGNING_IDENTITY: '-'
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: npm run tauri -- build --target aarch64-apple-darwin --config src-tauri/tauri.conf.no-updater.json
+
+      - name: Verify macOS bundle and ad-hoc signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          "$PY" scripts/release_verify.py verify-macos \
+            "src-tauri/target/aarch64-apple-darwin/release/bundle"
+
+      - name: Upload verified macOS disk image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          DMGS=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#DMGS[@]}" -eq 0 ]; then
+            echo "ERROR: No macOS .dmg installer found for upload." >&2
+            exit 1
+          fi
+          for dmg in "${DMGS[@]}"; do
+            "$PY" scripts/release_verify.py upload-release-asset \
+              --release-id "$RELEASE_ID" \
+              --file "$dmg" \
+              --content-type application/octet-stream
+          done
+
+      - name: Generate and upload macOS SHA-256 checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.prepare-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          PY=""
+          for cand in python3 python; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          INSTALLERS=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#INSTALLERS[@]}" -eq 0 ]; then
+            echo "ERROR: No macOS .dmg installer found for checksums." >&2
+            exit 1
+          fi
+          SUMS_FILE="$RUNNER_TEMP/SHA256SUMS-macos.txt"
+          "$PY" scripts/release_verify.py checksums --output "$SUMS_FILE" "${INSTALLERS[@]}"
+          "$PY" scripts/release_verify.py upload-release-asset \
+            --release-id "$RELEASE_ID" \
+            --file "$SUMS_FILE"

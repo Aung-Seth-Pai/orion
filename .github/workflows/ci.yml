@@ -3,17 +3,22 @@ name: CI
 # The point of this workflow is to stop the macOS build rotting between
 # releases. Orion is developed on Windows, so without a macOS job the first
 # sign of a broken port would be a failed release — by which time the tag is
-# already pushed. Running both platforms on every push and PR makes a Windows-
-# only assumption fail in the pull request that introduces it.
+# already pushed. Running both platforms on every PR to main and every push to
+# main catches Windows-only assumptions before merge without running duplicate
+# builds for branch pushes.
 on:
-  push:
-    branches: ['**']
   pull_request:
+    branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -31,21 +36,44 @@ jobs:
     name: ${{ matrix.target }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Full history is required so ralph/check_map.py can verify map commit ancestry.
+          fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      # Fail fast on broken expectation pins or invalid system-map citations before
+      # paying for Node, Rust, or npm dependency setup.
+      - name: Verify expectations and system map
+        shell: bash
+        run: |
+          PY=""
+          for cand in python3 python py; do
+            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+              PY="$cand"
+              break
+            fi
+          done
+          if [ -z "$PY" ]; then
+            echo "Python 3.8+ is required" >&2
+            exit 1
+          fi
+          echo "ORION_PYTHON=$PY" >> "$GITHUB_ENV"
+          "$PY" ralph/expectations.py check
+          "$PY" ralph/check_map.py
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
           components: clippy
 
       # candle and gemm dominate the build; without a cache every run pays for
       # them again.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           key: ${{ matrix.target }}
@@ -53,10 +81,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Typecheck and test the frontend
+      - name: Build the frontend
+        run: npm run build
+
+      - name: Test the frontend
+        run: npm test
+
+      - name: Test repository tooling and workflow contracts
+        shell: bash
         run: |
-          npx tsc --noEmit
-          npm test
+          "$ORION_PYTHON" -m unittest discover -s tests -p "test_*.py" -v
 
       # Compiles the lib and its tests for this target, which is what catches a
       # platform assumption. Deliberately not a full `tauri build`: bundling adds

@@ -24,3 +24,7 @@ src-tauri/gen/schemas
 # Ralph loop per-run debris
 ralph/logs/
 ralph/.context.md
+
+# Python bytecode
+__pycache__/
+*.py[cod]
