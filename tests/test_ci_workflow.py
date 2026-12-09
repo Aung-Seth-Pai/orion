@@ -1280,6 +1280,17 @@ class TestWorkflowYamlParser(unittest.TestCase):
         self.assertEqual(steps[0]["with"]["fetch-depth"], 0)
         self.assertIn('echo "hello # not a comment"', steps[1]["run"])
 
+    def test_rejects_invalid_quoted_scalars_with_trailing_tokens(self) -> None:
+        invalid_samples = [
+            'run: "$ORION_PYTHON" -m unittest discover -s tests -p "test_*.py" -v\n',
+            "run: 'echo' trailing\n",
+            'run: "unterminated\n',
+        ]
+        for sample in invalid_samples:
+            with self.subTest(sample=sample.strip()):
+                with self.assertRaises(ValueError):
+                    load_yaml_text(sample)
+
 
 if __name__ == "__main__":
     unittest.main()

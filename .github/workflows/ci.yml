@@ -89,7 +89,8 @@ jobs:
 
       - name: Test repository tooling and workflow contracts
         shell: bash
-        run: "$ORION_PYTHON" -m unittest discover -s tests -p "test_*.py" -v
+        run: |
+          "$ORION_PYTHON" -m unittest discover -s tests -p "test_*.py" -v
 
       # Compiles the lib and its tests for this target, which is what catches a
       # platform assumption. Deliberately not a full `tauri build`: bundling adds

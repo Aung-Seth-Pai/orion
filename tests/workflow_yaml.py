@@ -161,15 +161,60 @@ def _unescape_double_quoted(inner: str) -> str:
     return "".join(out)
 
 
+def _parse_single_quoted_scalar(s: str) -> str:
+    """Parse a strict YAML single-quoted scalar, rejecting trailing characters."""
+    out: list[str] = []
+    i = 1
+    n = len(s)
+    while i < n:
+        if s[i] == "'":
+            if i + 1 < n and s[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            if i == n - 1:
+                return "".join(out)
+            raise ValueError(
+                f"Invalid single-quoted YAML scalar (trailing content after closing quote): {s!r}"
+            )
+        out.append(s[i])
+        i += 1
+    raise ValueError(f"Unterminated single-quoted YAML scalar: {s!r}")
+
+
+def _parse_double_quoted_scalar(s: str) -> str:
+    """Parse a strict YAML double-quoted scalar, rejecting trailing characters."""
+    out: list[str] = []
+    i = 1
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            mapping = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+            out.append(mapping.get(nxt, nxt))
+            i += 2
+            continue
+        if ch == '"':
+            if i == n - 1:
+                return "".join(out)
+            raise ValueError(
+                f"Invalid double-quoted YAML scalar (trailing content after closing quote): {s!r}"
+            )
+        out.append(ch)
+        i += 1
+    raise ValueError(f"Unterminated double-quoted YAML scalar: {s!r}")
+
+
 def parse_scalar(raw: str) -> Any:
     """Parse a YAML scalar, flow sequence, or flow mapping."""
     s = raw.strip()
     if not s:
         return None
-    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
-        return s[1:-1].replace("''", "'")
-    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-        return _unescape_double_quoted(s[1:-1])
+    if s[0] == "'":
+        return _parse_single_quoted_scalar(s)
+    if s[0] == '"':
+        return _parse_double_quoted_scalar(s)
     if s.startswith("[") and s.endswith("]"):
         inner = s[1:-1].strip()
         if not inner:
