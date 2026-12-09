@@ -14,13 +14,13 @@ See `issues/prd.md` sections **Solution (Spotlight quick-open)**, **User Stories
 
 ## Acceptance criteria
 
-- [ ] Pressing Enter in Spotlight with an empty or whitespace-only query invokes `show_main` and hides Spotlight (`hide_spotlight`)
-- [ ] Pressing Enter in Spotlight with a bare scope prefix (e.g., `/ws `) does not open the main window
-- [ ] `show_main` unminimizes, shows, and focuses the main window whether it was hidden in the tray, minimized, or already visible behind other apps
-- [ ] One short hint line appears beneath the existing filter tip explaining that Enter on an empty search opens Orion; no button, new hotkey, or recents list is added
-- [ ] Existing Spotlight search, results selection, arrow navigation, and Escape behavior remain unchanged
-- [ ] Tests cover empty Enter, whitespace-only Enter, bare scope prefix Enter, and existing keyboard navigation through the component's external behavior
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(024)` in the code wherever it lives in code
+- [x] Pressing Enter in Spotlight with an empty or whitespace-only query invokes `show_main` and hides Spotlight (`hide_spotlight`)
+- [x] Pressing Enter in Spotlight with a bare scope prefix (e.g., `/ws `) does not open the main window
+- [x] `show_main` unminimizes, shows, and focuses the main window whether it was hidden in the tray, minimized, or already visible behind other apps
+- [x] One short hint line appears beneath the existing filter tip explaining that Enter on an empty search opens Orion; no button, new hotkey, or recents list is added
+- [x] Existing Spotlight search, results selection, arrow navigation, and Escape behavior remain unchanged
+- [x] Tests cover empty Enter, whitespace-only Enter, bare scope prefix Enter, and existing keyboard navigation through the component's external behavior
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(024)` in the code wherever it lives in code
 
 ## Compromises allowed
 

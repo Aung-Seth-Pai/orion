@@ -110,6 +110,18 @@ export default function Spotlight() {
     setSelected(0);
   }, []);
 
+  const openMain = useCallback(async () => {
+    // COMPROMISE(024): Real-desktop verification of Spotlight empty-Enter
+    // restoring and focusing the main window from tray, minimized, and
+    // background states is deferred to issues/031-real-desktop-qa-walkthrough-v070.md.
+    try {
+      await invoke("show_main");
+    } catch {
+      // Errors are non-fatal here; the spotlight always hides.
+    }
+    hide();
+  }, [hide]);
+
   const execute = useCallback(
     async (item: SearchResult) => {
       try {
@@ -148,6 +160,10 @@ export default function Spotlight() {
       setSelected((i) => Math.max(i - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
+      if (!query.trim()) {
+        void openMain();
+        return;
+      }
       const item = results[selected];
       if (item) void execute(item);
     } else if (e.key === "Escape") {
@@ -178,7 +194,8 @@ export default function Spotlight() {
       </div>
 
       <div className="px-4 pt-1.5 text-[10px] text-ink-faint">
-        Tip: Filter results using /ws, /link, /folder, /script, or /ai
+        <div>Tip: Filter results using /ws, /link, /folder, /script, or /ai</div>
+        <div className="mt-0.5">Press Enter on an empty search to open Orion</div>
       </div>
 
       <ul ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2 pt-1">
