@@ -6,6 +6,7 @@
 //! with a single stable surface regardless of internal layout.
 
 mod backup;
+mod packs;
 mod resources;
 mod scripts;
 mod search;
@@ -13,6 +14,7 @@ mod timers;
 mod workspaces;
 
 pub use backup::*;
+pub use packs::*;
 pub use resources::*;
 pub use scripts::*;
 pub use search::*;

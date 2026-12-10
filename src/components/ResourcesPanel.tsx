@@ -10,6 +10,7 @@ import {
   Plus,
   Rocket,
   RotateCcw,
+  Share2,
   Trash2,
   X,
 } from "lucide-react";
@@ -89,6 +90,8 @@ interface ResourcesPanelProps {
   onJumpToWorkspace: (id: string) => void;
   /** Current app-wide Default Browser setting, used to label "Global default (...)". */
   defaultBrowser?: string;
+  /** Opens the Share Export dialog pre-selected to this workspace. */
+  onShareWorkspace?: (workspaceId: string) => void;
 }
 
 export default function ResourcesPanel({
@@ -97,6 +100,7 @@ export default function ResourcesPanel({
   timer,
   onJumpToWorkspace,
   defaultBrowser = "system",
+  onShareWorkspace,
 }: ResourcesPanelProps) {
   const effectiveGlobalBrowser = normalizeDefaultBrowser(defaultBrowser);
   const [resources, setResources] = useState<Resource[]>([]);
@@ -399,6 +403,15 @@ export default function ResourcesPanel({
             onStop={() => timer.stop(workspace.id)}
             onReset={() => timer.reset(workspace.id)}
           />
+          <button
+            type="button"
+            onClick={() => onShareWorkspace?.(workspace.id)}
+            title="Share workspace…"
+            aria-label="Share workspace…"
+            className="flex items-center justify-center rounded-md bg-raised/70 p-1.5 text-ink-muted ring-1 ring-rule-strong/50 transition-colors hover:bg-raised-hover hover:text-ink cursor-default"
+          >
+            <Share2 size={13} />
+          </button>
           <button
             onClick={() => {
               if (composerOpen) {

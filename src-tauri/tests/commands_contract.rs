@@ -1187,3 +1187,25 @@ fn backup_export_inspect_import_and_platform_info_camel_case_contracts() {
         ],
     );
 }
+
+
+#[test]
+fn export_pack_to_file_command_and_camel_case_options_contract() {
+    let cmd_ptr = commands::export_pack_to_file as *const () as usize;
+    assert_ne!(cmd_ptr, 0);
+
+    let options: orion_lib::pack_codec::PackExportOptions = serde_json::from_value(json!({
+        "includeScripts": true,
+        "includeEnvKeys": true,
+        "includeTasks": false,
+        "localPathMode": "portable_stubs"
+    }))
+    .unwrap();
+    assert!(options.include_scripts);
+    assert!(options.include_env_keys);
+    assert!(!options.include_tasks);
+    assert_eq!(
+        options.local_path_mode,
+        orion_lib::path_portability::LocalPathExportMode::PortableStubs
+    );
+}

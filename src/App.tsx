@@ -10,6 +10,7 @@ import { listen } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar";
 import ResourcesPanel from "./components/ResourcesPanel";
 import SettingsView from "./components/SettingsView";
+import ShareExportDialog from "./components/ShareExportDialog";
 import PomodoroHairline from "./components/PomodoroHairline";
 import Spotlight from "./components/Spotlight";
 import TimerAlert from "./components/TimerAlert";
@@ -56,6 +57,7 @@ function MainShell() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shareWorkspaceId, setShareWorkspaceId] = useState<string | null>(null);
 
   // --- Global per-workspace timer state -----------------------------------
   // Lives here so timers keep running (and complete) even when the user is
@@ -471,7 +473,11 @@ function MainShell() {
           {loading ? (
             <p className="pt-8 text-center text-sm text-ink-faint">Loading…</p>
           ) : settingsOpen ? (
-            <SettingsView onError={setError} onDataReplaced={handleDataReplaced} />
+            <SettingsView
+              onError={setError}
+              onDataReplaced={handleDataReplaced}
+              workspaces={workspaces}
+            />
           ) : active ? (
             // Keyed on the workspace so the settle replays on every switch --
             // and so the panel genuinely starts fresh, rather than carrying the
@@ -486,6 +492,10 @@ function MainShell() {
                 timer={timer}
                 onJumpToWorkspace={handleSelect}
                 defaultBrowser={defaultBrowser}
+                onShareWorkspace={(id) => {
+                  setError(null);
+                  setShareWorkspaceId(id);
+                }}
               />
             </div>
           ) : (
@@ -511,6 +521,19 @@ function MainShell() {
           <span className="ml-auto">{workspaces.length} workspace(s)</span>
         </div>
       </main>
+
+      {shareWorkspaceId && (
+        <ShareExportDialog
+          workspaces={workspaces}
+          initialWorkspaceId={shareWorkspaceId}
+          onCancel={() => setShareWorkspaceId(null)}
+          onError={setError}
+          onExported={(filePath) => {
+            setShareWorkspaceId(null);
+            showToast(`Shared pack saved to ${filePath}`);
+          }}
+        />
+      )}
 
       {toast && (
         <div

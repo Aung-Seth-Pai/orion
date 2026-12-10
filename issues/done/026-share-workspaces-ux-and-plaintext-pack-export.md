@@ -17,13 +17,13 @@ See `issues/prd.md` sections **Solution (Workspace sharing, Exporting a pack)**,
 
 ## Acceptance criteria
 
-- [ ] Path Portability unit tests cover Windows and macOS path shapes for portable stubs, full paths, exclude mode, and unlinked detection (host-gated where appropriate)
-- [ ] Pack Codec contract tests verify camelCase `.orionpack` schema, absence of top-level `version`, v0.6-safety (full-backup parser rejects the pack without touching the DB), privacy rules (no env values, unchecked/omitted tasks, no timers/reset markers, no global scripts, reset browser prefs/profiles), and local path modes
-- [ ] `export_pack_to_file` IPC command is registered, uses camelCase JSON, suggests a `.orionpack` filename, does no DB read on cancel, leaves existing files untouched on error, and passes `commands_contract.rs` and `security_config.rs` (no wildcard frontend write grants)
-- [ ] Settings → Data renders distinct **Personal Backup** and **Share Workspaces** sections; workspace header has a *Share workspace…* action opening the Share Export dialog pre-selected
-- [ ] Share Export dialog has workspace multi-select, correct checkbox defaults (Scripts on, Env var keys on, Tasks off), and local-paths radio defaulting to Portable stubs
-- [ ] Frontend Vitest/RTL tests cover the split Data tab, workspace header pre-selection, and Share Export dialog defaults and submission
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(026)` in the code wherever it lives in code
+- [x] Path Portability unit tests cover Windows and macOS path shapes for portable stubs, full paths, exclude mode, and unlinked detection (host-gated where appropriate)
+- [x] Pack Codec contract tests verify camelCase `.orionpack` schema, absence of top-level `version`, v0.6-safety (full-backup parser rejects the pack without touching the DB), privacy rules (no env values, unchecked/omitted tasks, no timers/reset markers, no global scripts, reset browser prefs/profiles), and local path modes
+- [x] `export_pack_to_file` IPC command is registered, uses camelCase JSON, suggests a `.orionpack` filename, does no DB read on cancel, leaves existing files untouched on error, and passes `commands_contract.rs` and `security_config.rs` (no wildcard frontend write grants)
+- [x] Settings → Data renders distinct **Personal Backup** and **Share Workspaces** sections; workspace header has a *Share workspace…* action opening the Share Export dialog pre-selected
+- [x] Share Export dialog has workspace multi-select, correct checkbox defaults (Scripts on, Env var keys on, Tasks off), and local-paths radio defaulting to Portable stubs
+- [x] Frontend Vitest/RTL tests cover the split Data tab, workspace header pre-selection, and Share Export dialog defaults and submission
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(026)` in the code wherever it lives in code
 
 ## Compromises allowed
 

@@ -104,7 +104,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 ### commands-resources: resource CRUD, path normalization, duplicate suggestions, and launching
 
-**Files:** `src-tauri/src/commands/resources.rs`
+**Files:** `src-tauri/src/commands/resources.rs`, `src-tauri/src/browser_resolver.rs`
 
 **Contract**
 - validates link/folder CRUD, normalizes host-native local file paths to `file://` URLs while keeping folders native and rejecting directories as links, and supports scoped reorder and vector cleanup (`src-tauri/tests/commands_contract.rs::resources_crud_validation_normalization_suggestions_reorder_and_camel_case_contract`, `src-tauri/tests/platform_contract.rs::native_path_normalization_converts_local_files_preserves_urls_and_rejects_directories_as_links`)
@@ -170,6 +170,19 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 **Depends on:** db, crypto, platform, app-runtime, commands-workspaces, commands-resources, commands-scripts, commands-search · **Used by:** commands-facade
 **Not covered by tests:** live native save dialog cancellation, OS autostart registration, live hotkey conflict rollback
 **If it breaks:** backup save/import fails → `commands/backup.rs` or `crypto`; hotkey or autostart fails → `commands/backup.rs` or `tray.rs`
+
+### workspace-packs: path portability, .orionpack codec, and Rust-side pack export
+
+**Files:** `src-tauri/src/path_portability.rs`, `src-tauri/src/pack_codec.rs`, `src-tauri/src/commands/packs.rs`
+
+**Contract**
+- builds privacy-safe camelCase `.orionpack` payloads omitting top-level `version`, timer logs, global scripts, browser profiles, and env var values while rejecting legacy v0.6 Restore without touching the DB (`src-tauri/tests/pack_contract.rs::pack_schema_uses_camel_case_omits_version_and_enforces_all_privacy_defaults`, `src-tauri/tests/pack_contract.rs::pack_respects_tasks_scripts_env_keys_and_local_path_modes`, `src-tauri/tests/pack_contract.rs::v06_safety_full_backup_restore_rejects_pack_without_touching_database`)
+- suggests `.orionpack` filenames from workspace selection, exports `export_pack_to_file` with camelCase options, and writes atomically leaving existing files untouched on error (`src-tauri/tests/pack_contract.rs::suggested_pack_filename_slugifies_single_workspace_and_uses_generic_name_for_multi_select`, `src-tauri/tests/pack_contract.rs::write_pack_to_path_writes_valid_pack_and_leaves_existing_file_untouched_on_error`, `src-tauri/tests/commands_contract.rs::export_pack_to_file_command_and_camel_case_options_contract`)
+
+**Side effects:** opens native `.orionpack` save dialog and performs atomic sibling-temp file writes in Rust
+**Depends on:** db, platform · **Used by:** commands-facade
+**Not covered by tests:** live native `.orionpack` save dialog interaction on desktop
+**If it breaks:** stub path leaks or unlinked detection → `path_portability.rs`; pack JSON schema or privacy stripping → `pack_codec.rs`; save dialog → `commands/packs.rs`
 
 ### db: SQLite database setup, versioned migrations, and vector extension
 
@@ -270,7 +283,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 ### settings-and-overlays: modular Settings tabs, backup dialogs, Spotlight, and TimerAlert
 
-**Files:** `src/components/SettingsView.tsx`, `src/components/settings/SettingsControls.tsx`, `src/components/settings/GeneralSettingsTab.tsx`, `src/components/settings/AiSearchSettingsTab.tsx`, `src/components/settings/DataSettingsTab.tsx`, `src/components/ExportPasswordDialog.tsx`, `src/components/ShortcutInput.tsx`, `src/components/ThemePicker.tsx`, `src/components/Spotlight.tsx`, `src/components/TimerAlert.tsx`
+**Files:** `src/components/SettingsView.tsx`, `src/components/settings/SettingsControls.tsx`, `src/components/settings/GeneralSettingsTab.tsx`, `src/components/settings/AiSearchSettingsTab.tsx`, `src/components/settings/DataSettingsTab.tsx`, `src/components/ExportPasswordDialog.tsx`, `src/components/ShareExportDialog.tsx`, `src/components/ShortcutInput.tsx`, `src/components/ThemePicker.tsx`, `src/components/Spotlight.tsx`, `src/components/TimerAlert.tsx`
 
 **Contract**
 - `SettingsView` shell switches cleanly across self-contained `GeneralSettingsTab`, `AiSearchSettingsTab`, and `DataSettingsTab` (`src/components/__tests__/SettingsView.characterization.test.tsx::switches cleanly across General, AI Search, and Data tabs`)

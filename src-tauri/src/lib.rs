@@ -11,6 +11,11 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod models;
+/// Pure path portability rules for `.orionpack` export and cross-OS unlinked
+/// resource detection.
+pub mod path_portability;
+/// Workspace pack (`.orionpack`) serialization and safety rules.
+pub mod pack_codec;
 /// Every OS-specific behaviour in the app. See `platform/mod.rs` for the rule
 /// the rest of the crate follows: no other module's production code carries a
 /// `cfg(target_os)`.
@@ -21,7 +26,7 @@ mod tray;
 use commands::{
     create_resource, create_script, create_task, create_workspace, delete_env_var, delete_resource,
     delete_script, delete_task, delete_workspace, execute_script, export_all_data,
-    export_backup_to_file, find_resource_by_target, get_ai_status,
+    export_backup_to_file, export_pack_to_file, find_resource_by_target, get_ai_status,
     get_env_vars, get_resources, get_scripts, get_settings, get_tasks,
     get_all_workspace_times, get_platform_info, get_workspace_time, get_workspaces, import_data,
     inspect_backup,
@@ -309,6 +314,7 @@ pub fn run() {
             update_setting,
             export_all_data,
             export_backup_to_file,
+            export_pack_to_file,
             import_data,
             inspect_backup,
             get_platform_info,
