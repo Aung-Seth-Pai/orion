@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Rocket, Settings as SettingsIcon } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Rocket,
+  Settings as SettingsIcon,
+} from "lucide-react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { listen } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar";
@@ -24,7 +29,13 @@ import {
   reorderWorkspaces,
   updateWorkspace,
 } from "./api/workspaces";
+import {
+  browserLabel,
+  DEFAULT_BROWSER_SETTING_KEY,
+  normalizeDefaultBrowser,
+} from "./utils/platform";
 import type {
+  BrowserFallbackPayload,
   SessionType,
   TimerController,
   TimerData,
@@ -57,9 +68,12 @@ function MainShell() {
     {}
   );
   const [pomodoroMinutes, setPomodoroMinutes] = useState(25);
-  const [toast, setToast] = useState<{ id: number; message: string } | null>(
-    null
-  );
+  const [defaultBrowser, setDefaultBrowser] = useState<string>("system");
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: "positive" | "caution";
+  } | null>(null);
 
   const timersRef = useRef(timers);
   useEffect(() => {
@@ -90,6 +104,10 @@ function MainShell() {
         // yanking the user back to the default.
         const storedTheme = s[THEME_SETTING_KEY];
         if (isThemeId(storedTheme)) applyTheme(storedTheme);
+
+        setDefaultBrowser(
+          normalizeDefaultBrowser(s[DEFAULT_BROWSER_SETTING_KEY])
+        );
       })
       .catch(() => {});
   }, []);
@@ -98,13 +116,16 @@ function MainShell() {
     if (!settingsOpen) loadSettings();
   }, [settingsOpen, loadSettings]);
 
-  const showToast = useCallback((message: string) => {
-    const entry = { id: Date.now(), message };
-    setToast(entry);
-    window.setTimeout(() => {
-      setToast((current) => (current?.id === entry.id ? null : current));
-    }, 6000);
-  }, []);
+  const showToast = useCallback(
+    (message: string, tone: "positive" | "caution" = "positive") => {
+      const entry = { id: Date.now(), message, tone };
+      setToast(entry);
+      window.setTimeout(() => {
+        setToast((current) => (current?.id === entry.id ? null : current));
+      }, 6000);
+    },
+    []
+  );
 
   const completePomodoro = useCallback(
     (workspaceId: string) => {
@@ -299,6 +320,27 @@ function MainShell() {
     };
   }, []);
 
+  useEffect(() => {
+    // COMPROMISE(025): Real-desktop verification of global browser launch and
+    // uninstalled-browser fallback toast is deferred to
+    // issues/031-real-desktop-qa-walkthrough-v070.md.
+    const unlisten = listen<BrowserFallbackPayload>(
+      "orion-browser-fallback",
+      (event) => {
+        const label =
+          event.payload?.browserLabel ||
+          browserLabel(event.payload?.browser ?? "");
+        showToast(
+          `${label} wasn't found — opened in your system default browser. Change Default Browser in Settings → General.`,
+          "caution"
+        );
+      }
+    );
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [showToast]);
+
   const handleCreate = useCallback(
     async (name: string, color: string | null) => {
       setError(null);
@@ -443,6 +485,7 @@ function MainShell() {
                 onError={setError}
                 timer={timer}
                 onJumpToWorkspace={handleSelect}
+                defaultBrowser={defaultBrowser}
               />
             </div>
           ) : (
@@ -472,9 +515,17 @@ function MainShell() {
       {toast && (
         <div
           key={toast.id}
-          className="fixed bottom-10 right-4 z-50 flex items-center gap-2 rounded-lg border border-positive/40 bg-surface/95 px-3.5 py-2.5 shadow-2xl shadow-black/50 backdrop-blur"
+          className={`fixed bottom-10 right-4 z-50 flex items-center gap-2 rounded-lg border bg-surface/95 px-3.5 py-2.5 shadow-2xl shadow-black/50 backdrop-blur ${
+            toast.tone === "caution"
+              ? "border-caution/40"
+              : "border-positive/40"
+          }`}
         >
-          <CheckCircle2 size={15} className="shrink-0 text-positive-ink" />
+          {toast.tone === "caution" ? (
+            <AlertTriangle size={15} className="shrink-0 text-caution-ink" />
+          ) : (
+            <CheckCircle2 size={15} className="shrink-0 text-positive-ink" />
+          )}
           <span className="text-xs leading-snug text-ink">
             {toast.message}
           </span>

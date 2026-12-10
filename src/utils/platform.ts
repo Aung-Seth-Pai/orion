@@ -10,6 +10,9 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import type { PreferredApp } from "../types";
+
+export const DEFAULT_BROWSER_SETTING_KEY = "default_browser";
 
 export interface PlatformInfo {
   os: "windows" | "macos";
@@ -39,7 +42,7 @@ const FALLBACK: PlatformInfo = {
   os: "windows",
   runnableScriptTypes: ["powershell", "cmd", "wsl_bash", "python", "node"],
   allScriptTypes: ["powershell", "cmd", "wsl_bash", "python", "node", "zsh", "bash"],
-  browsers: ["default", "chrome", "edge", "firefox"],
+  browsers: ["default", "system", "chrome", "edge", "firefox"],
   terminalLabel: "Windows Terminal",
   fileManagerLabel: "Explorer",
   pathSeparator: "\\",
@@ -166,4 +169,51 @@ export function displayAccelerator(accelerator: string, separator = "+"): string
     .sort((a, b) => order.indexOf(a) - order.indexOf(b));
   const keys = parts.filter((p) => !order.includes(p));
   return [...modifiers, ...keys].join("");
+}
+
+/** Human-readable display label for a browser preference id. */
+export function browserLabel(app: string): string {
+  switch (app) {
+    case "default":
+      return "Global default";
+    case "system":
+      return "System default";
+    case "safari":
+      return "Safari";
+    case "chrome":
+      return "Chrome";
+    case "edge":
+      return "Edge";
+    case "firefox":
+      return "Firefox";
+    default:
+      return app;
+  }
+}
+
+/** Normalizes a stored `default_browser` setting value, defaulting to `"system"`. */
+export function normalizeDefaultBrowser(
+  raw: string | null | undefined
+): PreferredApp {
+  const cleaned = raw?.trim().toLowerCase() ?? "";
+  if (!cleaned || cleaned === "default") return "system";
+  return cleaned as PreferredApp;
+}
+
+/** Browsers offered by the global Default Browser picker on this platform. */
+export function globalBrowserOptions(current?: string): PreferredApp[] {
+  const offered = platform().browsers.filter(
+    (b): b is PreferredApp => b !== "default"
+  );
+  const base: PreferredApp[] = offered.includes("system")
+    ? offered
+    : ["system", ...offered];
+  if (
+    current &&
+    current !== "default" &&
+    !base.includes(current as PreferredApp)
+  ) {
+    return [...base, current as PreferredApp];
+  }
+  return base;
 }

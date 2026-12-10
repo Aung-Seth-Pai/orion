@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Check,
   ExternalLink,
   Folder,
   Globe,
   Hourglass,
   Loader2,
+  Pencil,
   Plus,
   Rocket,
   RotateCcw,
@@ -20,6 +22,7 @@ import {
   launchResource,
   reorderResources,
   suggestResources,
+  updateResource,
 } from "../api/resources";
 import { getWorkspaceTime, resetWorkspaceTime } from "../api/timers";
 import { IDLE_TIMER } from "../types";
@@ -35,19 +38,15 @@ import ScriptsSection from "./ScriptsSection";
 import TasksSection from "./TasksSection";
 import TimerWidget from "./TimerWidget";
 import { useDragReorder } from "../utils/reorder";
-import { platform } from "../utils/platform";
+import {
+  browserLabel,
+  normalizeDefaultBrowser,
+  platform,
+} from "../utils/platform";
 import { displayTarget } from "../utils/paths";
 import ResourceSuggestions from "./ResourceSuggestions";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Code, Terminal } from "lucide-react";
-
-const BROWSER_LABELS: Record<PreferredApp, string> = {
-  default: "System default",
-  safari: "Safari",
-  chrome: "Chrome",
-  edge: "Edge",
-  firefox: "Firefox",
-};
 
 /**
  * The browsers this machine has a launcher for.
@@ -64,12 +63,14 @@ function availableBrowsers(): PreferredApp[] {
 
 function browserOptions(current: PreferredApp): PreferredApp[] {
   const available = availableBrowsers();
-  return available.includes(current) ? available : [current, ...available];
+  const specific = available.filter((b) => b !== "default" && b !== "system");
+  const ordered: PreferredApp[] = ["default", "system", ...specific];
+  return ordered.includes(current) ? ordered : [current, ...ordered];
 }
 
-/** Safari has no profile switch; the others take one. */
+/** Only explicit Chromium/Firefox choices support a browser profile. */
 function supportsProfile(app: PreferredApp): boolean {
-  return app !== "default" && app !== "safari";
+  return app !== "default" && app !== "system" && app !== "safari";
 }
 
 /** Accumulated time as HH:MM:SS, with hours growing past two digits. */
@@ -86,6 +87,8 @@ interface ResourcesPanelProps {
   timer: TimerController;
   /** Selects another workspace, used when jumping to an existing match. */
   onJumpToWorkspace: (id: string) => void;
+  /** Current app-wide Default Browser setting, used to label "Global default (...)". */
+  defaultBrowser?: string;
 }
 
 export default function ResourcesPanel({
@@ -93,7 +96,9 @@ export default function ResourcesPanel({
   onError,
   timer,
   onJumpToWorkspace,
+  defaultBrowser = "system",
 }: ResourcesPanelProps) {
+  const effectiveGlobalBrowser = normalizeDefaultBrowser(defaultBrowser);
   const [resources, setResources] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
@@ -102,6 +107,7 @@ export default function ResourcesPanel({
   const [resettingTime, setResettingTime] = useState(false);
 
   const [composerOpen, setComposerOpen] = useState(false);
+  const [editingResource, setEditingResource] = useState<Resource | null>(null);
   const [type, setType] = useState<ResourceType>("link");
   const [title, setTitle] = useState("");
   const [targetPath, setTargetPath] = useState("");
@@ -219,6 +225,7 @@ export default function ResourcesPanel({
   }
 
   function resetComposer() {
+    setEditingResource(null);
     setType("link");
     setTitle("");
     setTargetPath("");
@@ -228,7 +235,19 @@ export default function ResourcesPanel({
     setDuplicate(null);
   }
 
-  async function handleCreate() {
+  function startEdit(res: Resource) {
+    setEditingResource(res);
+    setType(res.type);
+    setTitle(res.title);
+    setTargetPath(displayTarget(res.targetPath));
+    setPreferredApp(res.preferredApp);
+    setProfileName(res.profileName ?? "");
+    setSimilar([]);
+    setDuplicate(null);
+    setComposerOpen(true);
+  }
+
+  async function handleSubmit() {
     if (saving) return;
     if (!title.trim() || !targetPath.trim()) {
       titleRef.current?.focus();
@@ -236,18 +255,37 @@ export default function ResourcesPanel({
     }
     setSaving(true);
     try {
-      const resource = await createResource({
-        workspaceId: workspace.id,
-        type,
-        title,
-        targetPath,
-        preferredApp: type === "link" ? preferredApp : "default",
-        profileName:
-          type === "link" && supportsProfile(preferredApp) && profileName.trim()
-            ? profileName
-            : null,
-      });
-      setResources((prev) => [...prev, resource]);
+      if (editingResource) {
+        const patch: Parameters<typeof updateResource>[1] = {
+          type,
+          title,
+          targetPath,
+          preferredApp: type === "link" ? preferredApp : "default",
+        };
+        // Only write profileName when an explicit profile-capable browser is
+        // chosen; hiding the field on default/system must not delete the stored
+        // profile so switching back restores it.
+        if (type === "link" && supportsProfile(preferredApp)) {
+          patch.profileName = profileName;
+        }
+        const updated = await updateResource(editingResource.id, patch);
+        setResources((prev) =>
+          prev.map((r) => (r.id === updated.id ? updated : r))
+        );
+      } else {
+        const resource = await createResource({
+          workspaceId: workspace.id,
+          type,
+          title,
+          targetPath,
+          preferredApp: type === "link" ? preferredApp : "default",
+          profileName:
+            type === "link" && supportsProfile(preferredApp) && profileName.trim()
+              ? profileName
+              : null,
+        });
+        setResources((prev) => [...prev, resource]);
+      }
       resetComposer();
       setComposerOpen(false);
       targetRef.current?.focus();
@@ -315,7 +353,7 @@ export default function ResourcesPanel({
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Enter") {
       e.preventDefault();
-      void handleCreate();
+      void handleSubmit();
     } else if (e.key === "Escape") {
       e.preventDefault();
       setComposerOpen(false);
@@ -362,7 +400,15 @@ export default function ResourcesPanel({
             onReset={() => timer.reset(workspace.id)}
           />
           <button
-            onClick={() => setComposerOpen((v) => !v)}
+            onClick={() => {
+              if (composerOpen) {
+                setComposerOpen(false);
+                resetComposer();
+              } else {
+                resetComposer();
+                setComposerOpen(true);
+              }
+            }}
             className="flex items-center gap-1.5 rounded bg-accent/90 px-2.5 py-1 text-xs font-medium text-accent-on transition-colors hover:bg-accent-bright cursor-default"
           >
             {composerOpen ? <X size={13} /> : <Plus size={13} />}
@@ -441,46 +487,56 @@ export default function ResourcesPanel({
                   <select
                     value={preferredApp}
                     onChange={(e) => setPreferredApp(e.target.value as PreferredApp)}
-                    className="w-full rounded bg-raised px-2.5 py-1.5 text-[13px] text-ink outline-none ring-1 ring-transparent focus:ring-focus/50"
+                    className={`w-full rounded bg-raised px-2.5 py-1.5 text-[13px] text-ink outline-none ring-1 ring-transparent focus:ring-focus/50 ${
+                      supportsProfile(preferredApp) ? "" : "col-span-2"
+                    }`}
                   >
                     {browserOptions(preferredApp).map((app) => (
                       <option key={app} value={app}>
-                        {BROWSER_LABELS[app]}
-                        {app === "default" || availableBrowsers().includes(app)
-                          ? ""
-                          : " — not on this platform"}
+                        {app === "default"
+                          ? `Global default (${browserLabel(effectiveGlobalBrowser)})`
+                          : app === "system"
+                            ? "System default"
+                            : `${browserLabel(app)}${
+                                availableBrowsers().includes(app)
+                                  ? ""
+                                  : " — not on this platform"
+                              }`}
                       </option>
                     ))}
                   </select>
-                  <input
-                    value={profileName}
-                    onChange={(e) => setProfileName(e.target.value)}
-                    onKeyDown={onKeyDown}
-                    maxLength={120}
-                    disabled={!supportsProfile(preferredApp)}
-                    placeholder={
-                      preferredApp === "firefox"
-                        ? "Profile name (optional)"
-                        : "Profile dir e.g. Profile 1"
-                    }
-                    className={`w-full rounded bg-raised px-2.5 py-1.5 text-[13px] placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50 ${
-                      supportsProfile(preferredApp)
-                        ? "text-ink-strong"
-                        : "cursor-not-allowed opacity-40"
-                    }`}
-                  />
+                  {supportsProfile(preferredApp) && (
+                    <input
+                      value={profileName}
+                      onChange={(e) => setProfileName(e.target.value)}
+                      onKeyDown={onKeyDown}
+                      maxLength={120}
+                      placeholder={
+                        preferredApp === "firefox"
+                          ? "Profile name (optional)"
+                          : "Profile dir e.g. Profile 1"
+                      }
+                      className="w-full rounded bg-raised px-2.5 py-1.5 text-[13px] text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
+                    />
+                  )}
                 </>
               )}
             </div>
 
             <div className="mt-3 flex justify-end">
               <button
-                onClick={() => void handleCreate()}
+                onClick={() => void handleSubmit()}
                 disabled={!title.trim() || !targetPath.trim() || saving}
                 className="flex items-center gap-1.5 rounded bg-positive px-3 py-1 text-xs font-medium text-accent-on transition-colors enabled:hover:bg-positive-ink disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {saving ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                Add
+                {saving ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : editingResource ? (
+                  <Check size={12} />
+                ) : (
+                  <Plus size={12} />
+                )}
+                {editingResource ? "Save" : "Add"}
               </button>
             </div>
           </div>
@@ -510,22 +566,33 @@ export default function ResourcesPanel({
                     : "border-rule hover:border-rule-strong"
                 }`}
               >
-                <span
-                  role="button"
-                  tabIndex={-1}
-                  title="Delete resource"
-                  onClick={() => void handleDelete(res.id)}
-                  className="absolute top-1.5 right-1.5 rounded p-1 text-ink-faint opacity-0 transition-opacity hover:text-danger-ink group-hover:opacity-100"
-                >
-                  <Trash2 size={13} />
-                </span>
+                <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    title="Edit resource"
+                    onClick={() => startEdit(res)}
+                    className="rounded p-1 text-ink-faint hover:text-ink"
+                  >
+                    <Pencil size={13} />
+                  </span>
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    title="Delete resource"
+                    onClick={() => void handleDelete(res.id)}
+                    className="rounded p-1 text-ink-faint hover:text-danger-ink"
+                  >
+                    <Trash2 size={13} />
+                  </span>
+                </div>
 
                 {/* The card body copies; the launch buttons below are separate
                     so a click never has to choose between the two. */}
                 <div
                   onClick={() => void handleCopy(res)}
                   title="Click to copy"
-                  className="flex min-w-0 cursor-default items-start gap-2.5 p-3 pr-8"
+                  className="flex min-w-0 cursor-default items-start gap-2.5 p-3 pr-14"
                 >
                   <span
                     className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded ${
@@ -549,8 +616,10 @@ export default function ResourcesPanel({
                     </p>
                     {res.type === "link" && res.preferredApp !== "default" && (
                       <p className="mt-1 inline-block rounded bg-raised px-1.5 py-0.5 text-[10px] text-ink-muted">
-                        {BROWSER_LABELS[res.preferredApp]}
-                        {res.profileName ? ` · ${res.profileName}` : ""}
+                        {browserLabel(res.preferredApp)}
+                        {supportsProfile(res.preferredApp) && res.profileName
+                          ? ` · ${res.profileName}`
+                          : ""}
                       </p>
                     )}
                   </div>

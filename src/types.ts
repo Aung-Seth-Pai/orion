@@ -32,10 +32,16 @@ export type ResourceType = "link" | "folder";
  */
 export type PreferredApp =
   | "default"
+  | "system"
   | "safari"
   | "chrome"
   | "edge"
   | "firefox";
+
+export interface BrowserFallbackPayload {
+  browser: string;
+  browserLabel: string;
+}
 
 export interface Resource {
   id: string;

@@ -17,14 +17,14 @@ See `issues/prd.md` sections **Solution (Global Default Browser)**, **User Stori
 
 ## Acceptance criteria
 
-- [ ] `platform` storable and per-platform offered browser sets include `system`, and platform contract tests verify offered sets are subsets of the storable set
-- [ ] Pure Browser Resolver module handles every combination of explicit browser, `system`, `default` with each global value, `http(s)` vs. `file://`, unavailable platform browser fallback, fallback flag (only for global-sourced browsers), and profile suppression for non-explicit browsers
-- [ ] `launch_resource` uses the Browser Resolver, retries with OS default when a global-sourced browser is not installed, and emits a one-time-per-session-per-browser notice event; explicit per-link uninstalled browsers still return the existing "not found" error
-- [ ] Settings → General displays the Default Browser select (starting at System default when unset) and persists `default_browser` via existing settings commands
-- [ ] Resource editor shows `"Global default (<current global browser>)"` for `default` and `"System default"` for `system`, and hides the profile input without deleting the stored profile value when no explicit browser is selected
-- [ ] Frontend displays a one-time toast pointing to Settings → General when the global-browser fallback event arrives
-- [ ] Rust unit/contract tests and Vitest/RTL frontend tests cover the Browser Resolver, platform contracts, Settings → General select, resource editor dropdown/profile behavior, and fallback notice
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(025)` in the code wherever it lives in code
+- [x] `platform` storable and per-platform offered browser sets include `system`, and platform contract tests verify offered sets are subsets of the storable set
+- [x] Pure Browser Resolver module handles every combination of explicit browser, `system`, `default` with each global value, `http(s)` vs. `file://`, unavailable platform browser fallback, fallback flag (only for global-sourced browsers), and profile suppression for non-explicit browsers
+- [x] `launch_resource` uses the Browser Resolver, retries with OS default when a global-sourced browser is not installed, and emits a one-time-per-session-per-browser notice event; explicit per-link uninstalled browsers still return the existing "not found" error
+- [x] Settings → General displays the Default Browser select (starting at System default when unset) and persists `default_browser` via existing settings commands
+- [x] Resource editor shows `"Global default (<current global browser>)"` for `default` and `"System default"` for `system`, and hides the profile input without deleting the stored profile value when no explicit browser is selected
+- [x] Frontend displays a one-time toast pointing to Settings → General when the global-browser fallback event arrives
+- [x] Rust unit/contract tests and Vitest/RTL frontend tests cover the Browser Resolver, platform contracts, Settings → General select, resource editor dropdown/profile behavior, and fallback notice
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(025)` in the code wherever it lives in code
 
 ## Compromises allowed
 

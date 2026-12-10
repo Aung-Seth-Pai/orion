@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
-use super::{percent_encode_path, resolve_browser_exe};
+use super::{percent_encode_path, resolve_browser_exe, BrowserLaunchError};
 
 pub const OS: &str = "windows";
 
@@ -16,7 +16,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const RUNNABLE_SCRIPT_TYPES: &[&str] = &["powershell", "cmd", "wsl_bash", "python", "node"];
 
-pub const PREFERRED_APPS: &[&str] = &["default", "chrome", "edge", "firefox"];
+pub const PREFERRED_APPS: &[&str] = &["default", "system", "chrome", "edge", "firefox"];
 
 pub const TERMINAL_LABEL: &str = "Windows Terminal";
 pub const FILE_MANAGER_LABEL: &str = "Explorer";
@@ -92,7 +92,7 @@ pub fn open_url_default(url: &str) -> Result<(), String> {
         .map_err(|e| format!("failed to open URL in default browser: {e}"))
 }
 
-fn chrome_exe() -> Result<PathBuf, String> {
+fn chrome_exe() -> Result<PathBuf, BrowserLaunchError> {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     resolve_browser_exe(
         &[
@@ -104,7 +104,7 @@ fn chrome_exe() -> Result<PathBuf, String> {
     )
 }
 
-fn edge_exe() -> Result<PathBuf, String> {
+fn edge_exe() -> Result<PathBuf, BrowserLaunchError> {
     resolve_browser_exe(
         &[
             PathBuf::from("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"),
@@ -114,7 +114,7 @@ fn edge_exe() -> Result<PathBuf, String> {
     )
 }
 
-fn firefox_exe() -> Result<PathBuf, String> {
+fn firefox_exe() -> Result<PathBuf, BrowserLaunchError> {
     resolve_browser_exe(
         &[
             PathBuf::from("C:\\Program Files\\Mozilla Firefox\\firefox.exe"),
@@ -126,12 +126,20 @@ fn firefox_exe() -> Result<PathBuf, String> {
 
 /// Opens `url` in a specific browser, honouring `profile` where the browser
 /// supports it. `app` has already been validated against [`PREFERRED_APPS`].
-pub fn open_url_in(app: &str, url: &str, profile: Option<&str>) -> Result<(), String> {
+pub fn open_url_in(
+    app: &str,
+    url: &str,
+    profile: Option<&str>,
+) -> Result<(), BrowserLaunchError> {
     let (exe, display) = match app {
         "chrome" => (chrome_exe()?, "Chrome"),
         "edge" => (edge_exe()?, "Edge"),
         "firefox" => (firefox_exe()?, "Firefox"),
-        other => return Err(format!("Unknown preferred app '{other}'")),
+        other => {
+            return Err(BrowserLaunchError::Failed(format!(
+                "Unknown preferred app '{other}'"
+            )))
+        }
     };
 
     let mut command = Command::new(exe);
@@ -142,11 +150,14 @@ pub fn open_url_in(app: &str, url: &str, profile: Option<&str>) -> Result<(), St
             command.arg(format!("--profile-directory={profile}"));
         }
     }
-    command
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("failed to launch {display}: {e}"))
+    command.arg(url).spawn().map(|_| ()).map_err(|e| {
+        let msg = format!("failed to launch {display}: {e}");
+        if e.kind() == std::io::ErrorKind::NotFound {
+            BrowserLaunchError::NotFound(msg)
+        } else {
+            BrowserLaunchError::Failed(msg)
+        }
+    })
 }
 
 /// Environment variables used to pass a resolved `.cmd`/`.bat` IDE shim and its

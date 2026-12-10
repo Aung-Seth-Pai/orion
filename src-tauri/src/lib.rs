@@ -2,6 +2,9 @@
 // width they build the index around.
 pub mod ai;
 mod alert;
+/// Pure browser resolution hierarchy for link resources, kept free of DB and
+/// Tauri types so every cell of the matrix is unit-testable on any host.
+pub mod browser_resolver;
 pub mod commands;
 /// Password-based encryption for the backup file, kept free of database and
 /// Tauri types so the whole format is reachable from a unit test.
@@ -209,6 +212,7 @@ pub fn run() {
             };
             app.manage(database);
             app.manage(PendingAlert::default());
+            app.manage(commands::BrowserFallbackTracker::default());
 
             // Windows are created HERE, by hand, rather than by Tauri before
             // this hook runs.
