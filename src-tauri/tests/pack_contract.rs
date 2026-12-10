@@ -840,3 +840,456 @@ fn additive_import_rolls_back_atomically_on_forced_database_failure() {
         assert_eq!(count, expected, "table {table} must be untouched after rollback");
     }
 }
+
+#[test]
+fn merge_deduplicates_all_item_kinds_and_stubs_preserves_existing_data_and_appends_sort_order() {
+    let mut recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute_batch(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order)
+             VALUES ('local-ws', 'Learn Guitar', '#10b981', 'star', 3);
+
+             INSERT INTO resources (
+                 id, workspace_id, type, title, target_path, preferred_app, profile_name, sort_order
+             ) VALUES
+                 ('er1', 'local-ws', 'link', 'My Chords', 'https://guitar.example/chords', 'chrome', 'Personal', 0),
+                 ('er2', 'local-ws', 'folder', 'Relinked Tabs', 'C:\\Users\\bob\\Music\\GuitarTabs', 'default', NULL, 2),
+                 ('er3', 'local-ws', 'link', 'Relinked Scales', 'file:///C:/Users/bob/Music/scales%20%231.pdf', 'default', NULL, 5);
+
+             INSERT INTO automation_scripts (
+                 id, workspace_id, title, script_type, script_content, sort_order
+             ) VALUES
+                 ('es1', 'local-ws', 'Metronome', 'python', 'print(\"my custom version\")', 4);
+
+             INSERT INTO tasks (id, workspace_id, title, is_completed)
+             VALUES
+                 ('et1', 'local-ws', 'Master barre chords', 1);
+
+             INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
+             VALUES
+                 ('ee1', 'local-ws', 'SPOTIFY_TOKEN', 'my-existing-secret');",
+        )
+        .unwrap();
+
+    // Pack contains duplicates (with different casing / stub forms / different script bodies)
+    // plus brand-new items across all 4 kinds.
+    let pack = serde_json::json!({
+        "orionExport": PACK_MARKER,
+        "packVersion": PACK_VERSION,
+        "exportedAt": "2026-12-10 12:00:00",
+        "appVersion": "0.7.0",
+        "sourceOs": "macos",
+        "workspaces": [
+            { "id": "pw1", "name": "  learn guitar ", "color": "#f43f5e", "icon": "flame", "sortOrder": 0 }
+        ],
+        "resources": [
+            // Exact normalized URL duplicate (different case) -> skipped
+            { "workspaceId": "pw1", "type": "link", "title": "Chords Dup", "targetPath": "HTTPS://GUITAR.EXAMPLE/CHORDS", "preferredApp": "default", "sortOrder": 0 },
+            // Folder stub matching relinked folder bare name -> skipped
+            { "workspaceId": "pw1", "type": "folder", "title": "Tabs Stub", "targetPath": "guitartabs", "preferredApp": "default", "sortOrder": 1 },
+            // File-link stub matching relinked file:// bare name -> skipped
+            { "workspaceId": "pw1", "type": "link", "title": "Scales Stub", "targetPath": "file:scales #1.pdf", "preferredApp": "default", "sortOrder": 2 },
+            // New web link -> added at sort_order 6 (after existing max 5)
+            { "workspaceId": "pw1", "type": "link", "title": "New Lessons", "targetPath": "https://guitar.example/lessons", "preferredApp": "default", "sortOrder": 3 },
+            // New folder stub -> added at sort_order 7
+            { "workspaceId": "pw1", "type": "folder", "title": "Backing Tracks", "targetPath": "BackingTracks", "preferredApp": "default", "sortOrder": 4 }
+        ],
+        "automationScripts": [
+            // Same title + type (different case & different content) -> skipped, existing content wins
+            { "workspaceId": "pw1", "title": "  metronome ", "scriptType": "PYTHON", "scriptContent": "print('incoming overwrite')", "sortOrder": 0 },
+            // Same title, different type -> added at sort_order 5 (after existing max 4)
+            { "workspaceId": "pw1", "title": "Metronome", "scriptType": "bash", "scriptContent": "echo tick", "sortOrder": 1 }
+        ],
+        "tasks": [
+            // Case-insensitive duplicate -> skipped, existing completion state preserved
+            { "workspaceId": "pw1", "title": "MASTER BARRE CHORDS", "isCompleted": false },
+            // New task -> added
+            { "workspaceId": "pw1", "title": "Practice arpeggios", "isCompleted": false }
+        ],
+        "envVarKeys": [
+            // Existing key -> skipped, existing secret untouched
+            { "workspaceId": "pw1", "envKey": "SPOTIFY_TOKEN" },
+            // New key -> added with empty value
+            { "workspaceId": "pw1", "envKey": "TUNER_API_KEY" }
+        ]
+    })
+    .to_string();
+
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "pw1".to_string(),
+        include: true,
+        conflict_action: ConflictAction::default(), // Must default to Merge!
+    }];
+    assert_eq!(choices[0].conflict_action, ConflictAction::Merge);
+
+    let summary = import_workspace_pack_into_conn(&mut recipient, &pack, None, &choices)
+        .expect("merge import must succeed");
+
+    assert_eq!(summary.workspaces_added, 0);
+    assert_eq!(summary.workspaces_merged, 1);
+    assert_eq!(summary.workspaces_skipped, 0);
+    assert_eq!(summary.resources_added, 2);
+    assert_eq!(summary.resources_skipped, 3);
+    assert_eq!(summary.scripts_added, 1);
+    assert_eq!(summary.scripts_skipped, 1);
+    assert_eq!(summary.tasks_added, 1);
+    assert_eq!(summary.tasks_skipped, 1);
+    assert_eq!(summary.env_vars_added, 1);
+    assert_eq!(summary.env_vars_skipped, 1);
+    assert_eq!(summary.env_vars_needing_values, 1);
+    assert_eq!(summary.first_workspace_id.as_deref(), Some("local-ws"));
+
+    // Workspace color & icon remain completely untouched.
+    let ws_style: (String, Option<String>, Option<String>, i64) = recipient
+        .query_row(
+            "SELECT name, color, icon, sort_order FROM workspaces WHERE id = 'local-ws'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        ws_style,
+        (
+            "Learn Guitar".to_string(),
+            Some("#10b981".to_string()),
+            Some("star".to_string()),
+            3
+        )
+    );
+
+    // Merged resources appended strictly after existing max sort_order (5 -> 6, 7).
+    let res_rows: Vec<(String, i64)> = {
+        let mut stmt = recipient
+            .prepare("SELECT title, sort_order FROM resources WHERE workspace_id = 'local-ws' ORDER BY sort_order ASC")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        res_rows,
+        vec![
+            ("My Chords".to_string(), 0),
+            ("Relinked Tabs".to_string(), 2),
+            ("Relinked Scales".to_string(), 5),
+            ("New Lessons".to_string(), 6),
+            ("Backing Tracks".to_string(), 7),
+        ]
+    );
+
+    // Existing script body is preserved; new script appended after max sort_order (4 -> 5).
+    let script_rows: Vec<(String, String, String, i64)> = {
+        let mut stmt = recipient
+            .prepare("SELECT title, script_type, script_content, sort_order FROM automation_scripts WHERE workspace_id = 'local-ws' ORDER BY sort_order ASC")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        script_rows,
+        vec![
+            ("Metronome".to_string(), "python".to_string(), "print(\"my custom version\")".to_string(), 4),
+            ("Metronome".to_string(), "bash".to_string(), "echo tick".to_string(), 5),
+        ]
+    );
+
+    // Existing env var value preserved; new key added empty.
+    let env_rows: Vec<(String, String)> = {
+        let mut stmt = recipient
+            .prepare("SELECT env_key, env_value FROM workspace_env_vars WHERE workspace_id = 'local-ws' ORDER BY env_key ASC")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        env_rows,
+        vec![
+            ("SPOTIFY_TOKEN".to_string(), "my-existing-secret".to_string()),
+            ("TUNER_API_KEY".to_string(), String::new()),
+        ]
+    );
+
+    // Existing completed task untouched; new task added.
+    let task_rows: Vec<(String, i64)> = {
+        let mut stmt = recipient
+            .prepare("SELECT title, is_completed FROM tasks WHERE workspace_id = 'local-ws' ORDER BY rowid ASC")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        task_rows,
+        vec![
+            ("Master barre chords".to_string(), 1),
+            ("Practice arpeggios".to_string(), 0),
+        ]
+    );
+}
+
+#[test]
+fn copy_mode_assigns_lowest_free_numeric_suffix_case_insensitively_and_appends_workspace() {
+    let src = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&src);
+    let pack_json =
+        build_pack_json(&src, &["w1".to_string()], &PackExportOptions::default(), None).unwrap();
+
+    // Recipient already has "Learn Guitar" and "learn guitar (3)" (gap at 2!).
+    let mut recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute_batch(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order) VALUES
+                 ('e1', 'Learn Guitar', '#10b981', 'star', 0),
+                 ('e3', 'learn guitar (3)', '#6366f1', 'music', 2);",
+        )
+        .unwrap();
+
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "w1".to_string(),
+        include: true,
+        conflict_action: ConflictAction::Copy,
+    }];
+
+    // First copy fills the lowest free slot: "Learn Guitar (2)" at sort_order 3.
+    let s1 = import_workspace_pack_into_conn(&mut recipient, &pack_json, None, &choices)
+        .expect("first copy import must succeed");
+    assert_eq!(s1.workspaces_added, 1);
+    assert_eq!(s1.workspaces_merged, 0);
+    assert_eq!(s1.resources_added, 3);
+    let copy1_id = s1.first_workspace_id.clone().unwrap();
+    assert_ne!(copy1_id, "e1");
+
+    let copy1_row: (String, i64) = recipient
+        .query_row(
+            "SELECT name, sort_order FROM workspaces WHERE id = ?1",
+            [&copy1_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(copy1_row, ("Learn Guitar (2)".to_string(), 3));
+
+    // Second copy skips taken (2) and (3) -> gets "Learn Guitar (4)" at sort_order 4.
+    let s2 = import_workspace_pack_into_conn(&mut recipient, &pack_json, None, &choices)
+        .expect("second copy import must succeed");
+    let copy2_id = s2.first_workspace_id.clone().unwrap();
+    assert_ne!(copy2_id, copy1_id);
+    let copy2_row: (String, i64) = recipient
+        .query_row(
+            "SELECT name, sort_order FROM workspaces WHERE id = ?1",
+            [&copy2_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(copy2_row, ("Learn Guitar (4)".to_string(), 4));
+}
+
+#[test]
+fn encrypted_pack_and_encrypted_backup_prompt_for_password_reject_wrong_password_and_import_cleanly() {
+    let src = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&src);
+
+    let enc_pack = build_pack_json(
+        &src,
+        &["w1".to_string()],
+        &PackExportOptions::default(),
+        Some("pack-passphrase"),
+    )
+    .unwrap();
+    let enc_backup = export_all_data_from_conn(&src, Some("backup-passphrase")).unwrap();
+
+    let mut recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order) VALUES ('keep', 'Existing', '#22c55e', 'home', 0)",
+            [],
+        )
+        .unwrap();
+
+    // 1. Encrypted .orionpack: no password -> needsPassword; wrong password -> error & DB untouched; right password -> preview & import succeed.
+    let p_need = preview_workspace_pack_from_conn(&recipient, &enc_pack, None).unwrap();
+    assert_eq!(p_need.status, "needsPassword");
+
+    let wrong_preview = preview_workspace_pack_from_conn(&recipient, &enc_pack, Some("bad-pw"))
+        .expect_err("wrong pack password must fail preview");
+    assert!(wrong_preview.contains("password is wrong"), "{wrong_preview}");
+
+    let wrong_import = import_workspace_pack_into_conn(
+        &mut recipient,
+        &enc_pack,
+        Some("bad-pw"),
+        &[WorkspaceImportChoice {
+            pack_workspace_id: "w1".to_string(),
+            include: true,
+            conflict_action: ConflictAction::Merge,
+        }],
+    )
+    .expect_err("wrong pack password must fail import");
+    assert!(wrong_import.contains("password is wrong"), "{wrong_import}");
+    let ws_count: i64 = recipient
+        .query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ws_count, 1, "DB must stay untouched after wrong pack password");
+
+    let p_ready =
+        preview_workspace_pack_from_conn(&recipient, &enc_pack, Some("pack-passphrase")).unwrap();
+    assert_eq!(p_ready.status, "ready");
+    assert_eq!(p_ready.file_kind, Some(PackFileKind::WorkspacePack));
+    assert_eq!(p_ready.workspaces.len(), 1);
+
+    let pack_summary = import_workspace_pack_into_conn(
+        &mut recipient,
+        &enc_pack,
+        Some("pack-passphrase"),
+        &[WorkspaceImportChoice {
+            pack_workspace_id: "w1".to_string(),
+            include: true,
+            conflict_action: ConflictAction::Merge,
+        }],
+    )
+    .expect("encrypted pack import with right password must succeed");
+    assert_eq!(pack_summary.workspaces_added, 1);
+
+    // 2. Encrypted full backup: no password -> needsPassword; wrong password -> error; right password -> ready(FullBackup) & additive import with env values retained.
+    let b_need = preview_workspace_pack_from_conn(&recipient, &enc_backup, None).unwrap();
+    assert_eq!(b_need.status, "needsPassword");
+
+    assert!(preview_workspace_pack_from_conn(&recipient, &enc_backup, Some("wrong")).is_err());
+
+    let b_ready =
+        preview_workspace_pack_from_conn(&recipient, &enc_backup, Some("backup-passphrase"))
+            .expect("encrypted full backup preview with right password must succeed");
+    assert_eq!(b_ready.status, "ready");
+    assert_eq!(b_ready.file_kind, Some(PackFileKind::FullBackup));
+    assert_eq!(b_ready.workspaces.len(), 2);
+
+    // Import only w2 ("Secret Work") from encrypted full backup; its env var value must be retained!
+    let backup_summary = import_workspace_pack_into_conn(
+        &mut recipient,
+        &enc_backup,
+        Some("backup-passphrase"),
+        &[
+            WorkspaceImportChoice {
+                pack_workspace_id: "w1".to_string(),
+                include: false,
+                conflict_action: ConflictAction::Merge,
+            },
+            WorkspaceImportChoice {
+                pack_workspace_id: "w2".to_string(),
+                include: true,
+                conflict_action: ConflictAction::Merge,
+            },
+        ],
+    )
+    .expect("encrypted full backup additive import must succeed");
+    assert_eq!(backup_summary.workspaces_added, 1);
+    assert_eq!(backup_summary.env_vars_added, 1);
+    assert_eq!(backup_summary.env_vars_needing_values, 0);
+
+    let imported_ws_id = backup_summary.first_workspace_id.unwrap();
+    let stored_secret: String = recipient
+        .query_row(
+            "SELECT env_value FROM workspace_env_vars WHERE workspace_id = ?1 AND env_key = 'PROD_DB_PASSWORD'",
+            [&imported_ws_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_secret, "ultra-secret-prod-password");
+}
+
+#[test]
+fn additive_full_backup_import_retains_env_values_and_preserves_existing_values_on_merge() {
+    let src = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&src);
+    // Add a second env var on w1 to test merging a new key with a retained value alongside an existing key.
+    src.execute(
+        "INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
+         VALUES ('e3', 'w1', 'NEW_BACKUP_SECRET', 'carried-over-value')",
+        [],
+    )
+    .unwrap();
+    let plain_backup = export_all_data_from_conn(&src, None).unwrap();
+
+    let mut recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute_batch(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order)
+             VALUES ('local-guitar', 'Learn Guitar', '#22c55e', 'home', 0);
+             INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
+             VALUES ('local-e1', 'local-guitar', 'SPOTIFY_TOKEN', 'local-token-wins');",
+        )
+        .unwrap();
+
+    let preview = preview_workspace_pack_from_conn(&recipient, &plain_backup, None)
+        .expect("plaintext full backup preview must succeed");
+    assert_eq!(preview.status, "ready");
+    assert_eq!(preview.file_kind, Some(PackFileKind::FullBackup));
+    assert_eq!(preview.workspaces.len(), 2);
+    assert!(preview.workspaces[0].conflict);
+    assert!(!preview.workspaces[1].conflict);
+    // Global script ('Global Backup') from full backup must not be included in workspace pack scripts.
+    assert!(
+        preview.scripts.iter().all(|s| s.title != "Global Backup"),
+        "global scripts must be omitted from additive workspace import"
+    );
+
+    let choices = vec![
+        WorkspaceImportChoice {
+            pack_workspace_id: "w1".to_string(),
+            include: true,
+            conflict_action: ConflictAction::Merge,
+        },
+        WorkspaceImportChoice {
+            pack_workspace_id: "w2".to_string(),
+            include: true,
+            conflict_action: ConflictAction::Merge,
+        },
+    ];
+
+    let summary = import_workspace_pack_into_conn(&mut recipient, &plain_backup, None, &choices)
+        .expect("additive full backup import must succeed");
+    assert_eq!(summary.workspaces_merged, 1);
+    assert_eq!(summary.workspaces_added, 1);
+    assert_eq!(summary.env_vars_added, 2);
+    assert_eq!(summary.env_vars_skipped, 1);
+    assert_eq!(summary.env_vars_needing_values, 0);
+    // First selected workspace was merged, so first_workspace_id points to it.
+    assert_eq!(summary.first_workspace_id.as_deref(), Some("local-guitar"));
+
+    // Merged workspace keeps existing secret for SPOTIFY_TOKEN and retains backup value for NEW_BACKUP_SECRET.
+    let merged_envs: Vec<(String, String)> = {
+        let mut stmt = recipient
+            .prepare("SELECT env_key, env_value FROM workspace_env_vars WHERE workspace_id = 'local-guitar' ORDER BY env_key ASC")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        merged_envs,
+        vec![
+            ("NEW_BACKUP_SECRET".to_string(), "carried-over-value".to_string()),
+            ("SPOTIFY_TOKEN".to_string(), "local-token-wins".to_string()),
+        ]
+    );
+
+    // Timer logs and global scripts are never imported additively.
+    let timer_count: i64 = recipient
+        .query_row("SELECT COUNT(*) FROM timer_logs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(timer_count, 0);
+    let global_script_count: i64 = recipient
+        .query_row(
+            "SELECT COUNT(*) FROM automation_scripts WHERE workspace_id IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(global_script_count, 0);
+}

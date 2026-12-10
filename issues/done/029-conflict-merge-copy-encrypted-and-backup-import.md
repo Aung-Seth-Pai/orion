@@ -23,13 +23,13 @@ See `issues/prd.md` sections **User Stories (30, 50, 54–57, 66–71, 82)**, **
 
 ## Acceptance criteria
 
-- [ ] Import Planner supports `merge` (default), `copy` (lowest free numeric suffix), and `skip` for conflicting workspaces
-- [ ] Merge deduplicates resources (normalized target and stub bare-name matching against relinked items), scripts (title + type case-insensitive), env vars (key, preserving existing values), and tasks (title case-insensitive), leaves workspace colour/icon untouched, and appends items after existing sort orders
-- [ ] Encrypted `.orionpack` and encrypted full-backup files prompt for a password up front in Import Preview, succeed with the right password, and report a clear error leaving data untouched on wrong password
-- [ ] Full backups imported through Import shared pack offer their workspaces additively with env var values retained
-- [ ] Import Preview dialog defaults conflicts to *Merge missing items*, provides *Import as copy* and *Skip*, and includes an "Apply to all conflicts" shortcut
-- [ ] Rust tests against an in-memory DB and Vitest/RTL frontend tests cover merge deduplication (all 4 kinds + stub dedupe), copy suffixing, encrypted import/wrong-password rejection, additive full-backup import with env values retained, and Import Preview conflict controls
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(029)` in the code wherever it lives in code
+- [x] Import Planner supports `merge` (default), `copy` (lowest free numeric suffix), and `skip` for conflicting workspaces
+- [x] Merge deduplicates resources (normalized target and stub bare-name matching against relinked items), scripts (title + type case-insensitive), env vars (key, preserving existing values), and tasks (title case-insensitive), leaves workspace colour/icon untouched, and appends items after existing sort orders
+- [x] Encrypted `.orionpack` and encrypted full-backup files prompt for a password up front in Import Preview, succeed with the right password, and report a clear error leaving data untouched on wrong password
+- [x] Full backups imported through Import shared pack offer their workspaces additively with env var values retained
+- [x] Import Preview dialog defaults conflicts to *Merge missing items*, provides *Import as copy* and *Skip*, and includes an "Apply to all conflicts" shortcut
+- [x] Rust tests against an in-memory DB and Vitest/RTL frontend tests cover merge deduplication (all 4 kinds + stub dedupe), copy suffixing, encrypted import/wrong-password rejection, additive full-backup import with env values retained, and Import Preview conflict controls
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(029)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -39,9 +39,9 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Encrypted pack password prompt in Import Preview → up-front password prompt and unsealing (from `issues/028-additive-pack-import-and-restore-guard.md`)
-- [ ] [skipped] Conflict resolution modes (`merge`, `copy`, and "apply to all conflicts") — conflicts only offer Skip → full merge/copy/skip and apply-to-all (from `issues/028-additive-pack-import-and-restore-guard.md`)
-- [ ] [skipped] Additive import of full personal backups with env values retained → full backups supported additively in Import shared pack (from `issues/028-additive-pack-import-and-restore-guard.md`)
+- [x] [skipped] Encrypted pack password prompt in Import Preview → up-front password prompt and unsealing (from `issues/028-additive-pack-import-and-restore-guard.md`)
+- [x] [skipped] Conflict resolution modes (`merge`, `copy`, and "apply to all conflicts") — conflicts only offer Skip → full merge/copy/skip and apply-to-all (from `issues/028-additive-pack-import-and-restore-guard.md`)
+- [x] [skipped] Additive import of full personal backups with env values retained → full backups supported additively in Import shared pack (from `issues/028-additive-pack-import-and-restore-guard.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

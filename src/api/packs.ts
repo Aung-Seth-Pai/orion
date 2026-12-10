@@ -25,12 +25,7 @@ export interface ScriptSecretWarning {
 
 export type PackFileKind = "workspacePack" | "fullBackup";
 
-/**
- * COMPROMISE(028): Conflicts only offer `"skip"` in this tracer bullet;
- * `"merge"` (default) and `"copy"` are added in
- * `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`.
- */
-export type ConflictAction = "skip";
+export type ConflictAction = "merge" | "copy" | "skip";
 
 export interface WorkspaceImportChoice {
   packWorkspaceId: string;

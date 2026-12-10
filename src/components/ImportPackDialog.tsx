@@ -4,14 +4,17 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileCode2,
   Loader2,
   Lock,
   Upload,
   X,
 } from "lucide-react";
-import { importWorkspacePack } from "../api/packs";
+import { importWorkspacePack, previewWorkspacePack } from "../api/packs";
 import type {
+  ConflictAction,
   PackImportSummary,
   PackPreview,
   PackPreviewWorkspace,
@@ -25,6 +28,23 @@ export interface ImportPackDialogProps {
   onCancel: () => void;
   onCompleted: (summary: PackImportSummary) => void;
   onError: (message: string | null) => void;
+}
+
+const CONFLICT_ACTION_OPTIONS: Array<{ value: ConflictAction; label: string }> =
+  [
+    { value: "merge", label: "Merge missing items" },
+    { value: "copy", label: "Import as copy" },
+    { value: "skip", label: "Skip" },
+  ];
+
+function buildInitialConflictActions(
+  workspaces: PackPreviewWorkspace[]
+): Record<string, ConflictAction> {
+  const map: Record<string, ConflictAction> = {};
+  for (const ws of workspaces) {
+    map[ws.packWorkspaceId] = "merge";
+  }
+  return map;
 }
 
 function formatWorkspaceCounts(ws: PackPreviewWorkspace): string {
@@ -58,15 +78,47 @@ export default function ImportPackDialog({
   onCompleted,
   onError,
 }: ImportPackDialogProps) {
+  const [unlockedPreview, setUnlockedPreview] = useState<PackPreview | null>(
+    null
+  );
+  const [unlockedPassword, setUnlockedPassword] = useState<string | null>(null);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [revealPassword, setRevealPassword] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+
+  const currentPreview = unlockedPreview ?? preview;
+
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     preview.workspaces.map((w) => w.packWorkspaceId)
   );
+  const [conflictActions, setConflictActions] = useState<
+    Record<string, ConflictAction>
+  >(() => buildInitialConflictActions(preview.workspaces));
   const [scriptsExpanded, setScriptsExpanded] = useState(false);
   const [importing, setImporting] = useState(false);
   const [summary, setSummary] = useState<PackImportSummary | null>(null);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedCount = selectedIds.length;
+  const conflictingWorkspaces = useMemo(
+    () => currentPreview.workspaces.filter((ws) => ws.conflict),
+    [currentPreview.workspaces]
+  );
+
+  const allConflictsValue = useMemo<"" | ConflictAction>(() => {
+    if (conflictingWorkspaces.length === 0) return "";
+    const first =
+      conflictActions[conflictingWorkspaces[0].packWorkspaceId] ?? "merge";
+    for (const ws of conflictingWorkspaces) {
+      if ((conflictActions[ws.packWorkspaceId] ?? "merge") !== first) {
+        return "";
+      }
+    }
+    return first;
+  }, [conflictingWorkspaces, conflictActions]);
+
+  const busy = unlocking || importing;
 
   function toggleWorkspace(packWorkspaceId: string) {
     setSelectedIds((prev) =>
@@ -76,20 +128,57 @@ export default function ImportPackDialog({
     );
   }
 
+  function setConflictAction(packWorkspaceId: string, action: ConflictAction) {
+    setConflictActions((prev) => ({
+      ...prev,
+      [packWorkspaceId]: action,
+    }));
+  }
+
+  function applyToAllConflicts(action: ConflictAction) {
+    setConflictActions((prev) => {
+      const next = { ...prev };
+      for (const ws of conflictingWorkspaces) {
+        next[ws.packWorkspaceId] = action;
+      }
+      return next;
+    });
+  }
+
+  async function handleUnlock() {
+    if (unlocking || !passwordInput) return;
+    setUnlockError(null);
+    setUnlocking(true);
+    try {
+      const nextPreview = await previewWorkspacePack(fileText, passwordInput);
+      setUnlockedPreview(nextPreview);
+      setUnlockedPassword(passwordInput);
+      setSelectedIds(nextPreview.workspaces.map((w) => w.packWorkspaceId));
+      setConflictActions(buildInitialConflictActions(nextPreview.workspaces));
+    } catch (e) {
+      setUnlockError(String(e));
+    } finally {
+      setUnlocking(false);
+    }
+  }
+
   async function handleConfirm() {
     if (importing || selectedCount === 0) return;
     onError(null);
     setImporting(true);
     try {
-      const choices: WorkspaceImportChoice[] = preview.workspaces.map((ws) => ({
-        packWorkspaceId: ws.packWorkspaceId,
-        include: selectedSet.has(ws.packWorkspaceId),
-        // COMPROMISE(028): Conflicts only offer Skip in this tracer bullet;
-        // Merge (default), Copy, and "Apply to all conflicts" are added in
-        // issues/029-conflict-merge-copy-encrypted-and-backup-import.md.
-        conflictAction: "skip",
-      }));
-      const result = await importWorkspacePack(fileText, choices, null);
+      const choices: WorkspaceImportChoice[] = currentPreview.workspaces.map(
+        (ws) => ({
+          packWorkspaceId: ws.packWorkspaceId,
+          include: selectedSet.has(ws.packWorkspaceId),
+          conflictAction: conflictActions[ws.packWorkspaceId] ?? "merge",
+        })
+      );
+      const result = await importWorkspacePack(
+        fileText,
+        choices,
+        unlockedPassword
+      );
       setSummary(result);
     } catch (e) {
       onError(String(e));
@@ -99,7 +188,7 @@ export default function ImportPackDialog({
   }
 
   function handleDismiss() {
-    if (importing) return;
+    if (busy) return;
     if (summary) {
       onCompleted(summary);
     } else {
@@ -123,14 +212,14 @@ export default function ImportPackDialog({
             className={`flex size-9 shrink-0 items-center justify-center rounded-full ${
               summary
                 ? "bg-positive/15 text-positive-ink"
-                : preview.status === "needsPassword"
+                : currentPreview.status === "needsPassword"
                   ? "bg-caution/15 text-caution-ink"
                   : "bg-accent/15 text-accent-ink"
             }`}
           >
             {summary ? (
               <CheckCircle2 size={18} />
-            ) : preview.status === "needsPassword" ? (
+            ) : currentPreview.status === "needsPassword" ? (
               <Lock size={17} />
             ) : (
               <Upload size={17} />
@@ -147,7 +236,7 @@ export default function ImportPackDialog({
           <button
             type="button"
             onClick={handleDismiss}
-            disabled={importing}
+            disabled={busy}
             aria-label="Close"
             className="rounded p-1 text-ink-faint transition-colors hover:text-ink disabled:opacity-40"
           >
@@ -236,38 +325,120 @@ export default function ImportPackDialog({
                 </div>
               )}
             </div>
-          ) : preview.status === "needsPassword" ? (
-            /*
-              COMPROMISE(028): Encrypted pack password prompt in Import Preview
-              is deferred to
-              issues/029-conflict-merge-copy-encrypted-and-backup-import.md.
-            */
-            <div className="rounded-lg border border-caution/40 bg-caution/10 p-3.5 text-xs leading-relaxed text-caution-ink">
-              This pack is encrypted with a password. Opening encrypted packs in
-              Import Preview is not yet available — export an unencrypted pack
-              or wait for the next update.
+          ) : currentPreview.status === "needsPassword" ? (
+            <div className="space-y-3">
+              <p className="flex items-start gap-2 text-xs leading-relaxed text-ink-muted">
+                <Lock
+                  size={14}
+                  className="mt-0.5 shrink-0 text-accent-ink"
+                />
+                <span>
+                  This file is encrypted. Enter the password it was exported
+                  with to preview its workspaces before importing.
+                </span>
+              </p>
+              <div className="flex items-center gap-2">
+                <input
+                  type={revealPassword ? "text" : "password"}
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleUnlock();
+                  }}
+                  placeholder="Password"
+                  aria-label="Password"
+                  maxLength={256}
+                  spellCheck={false}
+                  autoFocus
+                  disabled={unlocking}
+                  className="min-w-0 flex-1 rounded bg-raised px-2.5 py-1.5 text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50 disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  onClick={() => setRevealPassword((r) => !r)}
+                  title={revealPassword ? "Hide password" : "Show password"}
+                  aria-label={
+                    revealPassword ? "Hide password" : "Show password"
+                  }
+                  className="shrink-0 rounded p-1 text-ink-faint transition-colors hover:text-ink"
+                >
+                  {revealPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+              {unlockError && (
+                <p
+                  role="alert"
+                  className="text-[11px] leading-relaxed text-danger-ink"
+                >
+                  {unlockError}
+                </p>
+              )}
             </div>
           ) : (
             <>
+              {currentPreview.fileKind === "fullBackup" && (
+                <div className="rounded-lg border border-accent/35 bg-accent/10 px-3 py-2 text-xs leading-relaxed text-ink">
+                  Personal backup detected — selected workspaces will be
+                  imported additively with your saved environment variable
+                  values intact. Existing data will not be replaced.
+                </div>
+              )}
+
               <div className="space-y-2">
-                <p className="text-xs font-medium text-ink">
-                  Workspaces ({preview.workspaces.length})
-                </p>
-                {preview.workspaces.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-ink">
+                    Workspaces ({currentPreview.workspaces.length})
+                  </p>
+                  {conflictingWorkspaces.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        htmlFor="import-apply-all-conflicts"
+                        className="text-[11px] text-ink-muted"
+                      >
+                        Apply to all conflicts
+                      </label>
+                      <select
+                        id="import-apply-all-conflicts"
+                        aria-label="Apply to all conflicts"
+                        value={allConflictsValue}
+                        onChange={(e) => {
+                          const val = e.target.value as "" | ConflictAction;
+                          if (val) applyToAllConflicts(val);
+                        }}
+                        disabled={importing}
+                        className="rounded border border-rule bg-raised px-2 py-1 text-[11px] text-ink-strong outline-none focus:ring-1 focus:ring-focus/50 disabled:opacity-50"
+                      >
+                        {allConflictsValue === "" && (
+                          <option value="">Mixed…</option>
+                        )}
+                        {CONFLICT_ACTION_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {currentPreview.workspaces.length === 0 ? (
                   <p className="rounded border border-rule bg-raised/40 px-3 py-2 text-xs text-ink-faint">
                     This pack does not contain any workspaces.
                   </p>
                 ) : (
-                  <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-lg border border-rule bg-raised/40 p-2">
-                    {preview.workspaces.map((ws) => {
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-rule bg-raised/40 p-2">
+                    {currentPreview.workspaces.map((ws) => {
                       const checked = selectedSet.has(ws.packWorkspaceId);
+                      const action =
+                        conflictActions[ws.packWorkspaceId] ?? "merge";
                       return (
                         <div
                           key={ws.packWorkspaceId}
                           className="rounded px-2 py-1.5 hover:bg-raised-hover"
                         >
-                          <label className="flex cursor-pointer items-start gap-2.5 text-xs text-ink">
+                          <div className="flex items-start gap-2.5 text-xs text-ink">
                             <input
+                              id={`import-ws-${ws.packWorkspaceId}`}
                               type="checkbox"
                               aria-label={ws.name}
                               checked={checked}
@@ -277,14 +448,39 @@ export default function ImportPackDialog({
                               className="mt-0.5 accent-accent"
                             />
                             <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="truncate font-medium text-ink-strong">
-                                  {ws.name}
-                                </span>
-                                {ws.conflict && (
-                                  <span className="rounded bg-caution/15 px-1.5 py-0.5 text-[10px] font-medium text-caution-ink">
-                                    Conflict · Will skip
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label
+                                  htmlFor={`import-ws-${ws.packWorkspaceId}`}
+                                  className="flex min-w-0 cursor-pointer items-center gap-2"
+                                >
+                                  <span className="truncate font-medium text-ink-strong">
+                                    {ws.name}
                                   </span>
+                                  {ws.conflict && (
+                                    <span className="rounded bg-caution/15 px-1.5 py-0.5 text-[10px] font-medium text-caution-ink">
+                                      Conflict
+                                    </span>
+                                  )}
+                                </label>
+                                {ws.conflict && (
+                                  <select
+                                    aria-label={`Conflict action for ${ws.name}`}
+                                    value={action}
+                                    disabled={!checked || importing}
+                                    onChange={(e) =>
+                                      setConflictAction(
+                                        ws.packWorkspaceId,
+                                        e.target.value as ConflictAction
+                                      )
+                                    }
+                                    className="rounded border border-rule bg-surface px-2 py-0.5 text-[11px] text-ink-strong outline-none focus:ring-1 focus:ring-focus/50 disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    {CONFLICT_ACTION_OPTIONS.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
                                 )}
                               </div>
                               <p className="mt-0.5 text-[11px] text-ink-faint">
@@ -295,12 +491,11 @@ export default function ImportPackDialog({
                                   Matches existing workspace{" "}
                                   <span className="font-medium">
                                     {ws.existingWorkspaceName ?? ws.name}
-                                  </span>{" "}
-                                  — will be skipped without modifying your data.
+                                  </span>
                                 </p>
                               )}
                             </div>
-                          </label>
+                          </div>
                         </div>
                       );
                     })}
@@ -308,7 +503,7 @@ export default function ImportPackDialog({
                 )}
               </div>
 
-              {preview.scripts.length > 0 && (
+              {currentPreview.scripts.length > 0 && (
                 <div className="rounded-lg border border-caution/40 bg-caution/10 p-3">
                   <div className="flex items-start gap-2">
                     <AlertTriangle
@@ -317,8 +512,11 @@ export default function ImportPackDialog({
                     />
                     <div className="min-w-0 flex-1 text-xs">
                       <p className="font-medium text-caution-ink">
-                        This pack contains {preview.scripts.length}{" "}
-                        {preview.scripts.length === 1 ? "script" : "scripts"}.
+                        This pack contains {currentPreview.scripts.length}{" "}
+                        {currentPreview.scripts.length === 1
+                          ? "script"
+                          : "scripts"}
+                        .
                       </p>
                       <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
                         Imported scripts never run automatically. Review their
@@ -339,7 +537,7 @@ export default function ImportPackDialog({
 
                       {scriptsExpanded && (
                         <ul className="mt-2 space-y-1.5 border-t border-caution/25 pt-2">
-                          {preview.scripts.map((s, idx) => (
+                          {currentPreview.scripts.map((s, idx) => (
                             <li
                               key={`${s.workspaceId}-${s.title}-${idx}`}
                               className="flex items-center gap-2 text-[11px] text-ink"
@@ -380,14 +578,31 @@ export default function ImportPackDialog({
             >
               {summary.firstWorkspaceId ? "Open workspace" : "Done"}
             </button>
-          ) : preview.status === "needsPassword" ? (
-            <button
-              type="button"
-              onClick={onCancel}
-              className="rounded bg-raised px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-raised-hover"
-            >
-              Close
-            </button>
+          ) : currentPreview.status === "needsPassword" ? (
+            <>
+              <button
+                type="button"
+                onClick={onCancel}
+                disabled={unlocking}
+                className="flex items-center gap-1 rounded bg-raised px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-raised-hover disabled:opacity-40"
+              >
+                <X size={12} />
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleUnlock()}
+                disabled={unlocking || !passwordInput}
+                className="flex items-center gap-1.5 rounded bg-accent/90 px-3 py-1.5 text-xs font-medium text-accent-on transition-colors enabled:hover:bg-accent-bright disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {unlocking ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Lock size={12} />
+                )}
+                Unlock
+              </button>
+            </>
           ) : (
             <>
               <button

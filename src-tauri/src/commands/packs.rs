@@ -211,13 +211,11 @@ pub fn preview_workspace_pack_from_conn(
             let input = ImportPackInput::from_workspace_pack(pack);
             Ok(build_preview(&input, PackFileKind::WorkspacePack, &snapshot))
         }
-        // COMPROMISE(028): Additive import of full personal backups with env
-        // values retained is deferred to
-        // `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`.
-        ClassifiedFile::FullBackup(_) => Err(
-            "Additive import from full personal backups is not yet supported. Use Personal Backup → Import data… to restore a full backup."
-                .into(),
-        ),
+        ClassifiedFile::FullBackup(payload) => {
+            let snapshot = load_recipient_snapshot(conn)?;
+            let input = ImportPackInput::from_backup_payload(payload);
+            Ok(build_preview(&input, PackFileKind::FullBackup, &snapshot))
+        }
     }
 }
 
@@ -254,13 +252,12 @@ pub fn import_workspace_pack_into_conn(
             let plan = plan_import(&input, &snapshot, choices);
             apply_import_plan(conn, &plan)
         }
-        // COMPROMISE(028): Additive import of full personal backups with env
-        // values retained is deferred to
-        // `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`.
-        ClassifiedFile::FullBackup(_) => Err(
-            "Additive import from full personal backups is not yet supported. Use Personal Backup → Import data… to restore a full backup."
-                .into(),
-        ),
+        ClassifiedFile::FullBackup(payload) => {
+            let snapshot = load_recipient_snapshot(conn)?;
+            let input = ImportPackInput::from_backup_payload(payload);
+            let plan = plan_import(&input, &snapshot, choices);
+            apply_import_plan(conn, &plan)
+        }
     }
 }
 

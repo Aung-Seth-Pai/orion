@@ -1419,3 +1419,47 @@ fn preview_and_import_workspace_pack_commands_and_camel_case_contract() {
     assert_eq!(summary_json["envVarsNeedingValues"], 1);
     assert!(summary_json["firstWorkspaceId"].as_str().is_some());
 }
+
+#[test]
+fn pack_import_conflict_action_merge_copy_and_full_backup_camel_case_contract() {
+    // Omitting conflictAction in JSON must default to "merge".
+    let default_choice: orion_lib::import_planner::WorkspaceImportChoice =
+        serde_json::from_value(json!({
+            "packWorkspaceId": "pw-1",
+            "include": true
+        }))
+        .unwrap();
+    assert_eq!(
+        default_choice.conflict_action,
+        orion_lib::import_planner::ConflictAction::Merge
+    );
+
+    let copy_choice: orion_lib::import_planner::WorkspaceImportChoice =
+        serde_json::from_value(json!({
+            "packWorkspaceId": "pw-1",
+            "include": true,
+            "conflictAction": "copy"
+        }))
+        .unwrap();
+    assert_eq!(
+        copy_choice.conflict_action,
+        orion_lib::import_planner::ConflictAction::Copy
+    );
+
+    // Full backup preview returns camelCase `fileKind: "fullBackup"`.
+    let src = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &src,
+        serde_json::from_value(json!({ "name": "Backup Hub" })).unwrap(),
+    )
+    .unwrap();
+    commands::set_env_var_in_conn(&src, &ws.id, "MY_SECRET", "retained-secret").unwrap();
+    let backup_json = commands::export_all_data_from_conn(&src, None).unwrap();
+
+    let dst = db::open_in_memory().unwrap();
+    let preview = commands::preview_workspace_pack_from_conn(&dst, &backup_json, None).unwrap();
+    let preview_json = serde_json::to_value(&preview).unwrap();
+    assert_eq!(preview_json["status"], "ready");
+    assert_eq!(preview_json["fileKind"], "fullBackup");
+    assert_eq!(preview_json["workspaces"].as_array().unwrap().len(), 1);
+}

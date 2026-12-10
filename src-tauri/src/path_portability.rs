@@ -185,6 +185,31 @@ fn native_path_from_file_url(target_path: &str) -> Option<String> {
     Some(format!(r"\\{}", decoded.replace('/', "\\")))
 }
 
+/// True when a local resource target is in portable-stub form (bare folder
+/// name without directory separators, or `file:<filename>` without `file://`).
+pub fn is_portable_stub(resource_type: &str, target_path: &str) -> bool {
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if resource_type == "folder" {
+        return !trimmed.contains('/')
+            && !trimmed.contains('\\')
+            && !is_bare_drive_segment(trimmed)
+            && bare_name("folder", trimmed).is_some();
+    }
+    if resource_type == "link" {
+        let starts_file = trimmed
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"));
+        let starts_file_url = trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"));
+        return starts_file && !starts_file_url && bare_name("link", trimmed).is_some();
+    }
+    false
+}
+
 /// True when a local resource cannot be launched as-is on this OS — either
 /// because it is a portable stub or because it carries a foreign-OS path.
 pub fn is_unlinked_resource(resource_type: &str, target_path: &str) -> bool {
@@ -321,6 +346,24 @@ mod tests {
         assert!(is_unlinked_resource("link", "file:cv.pdf"));
         assert!(is_unlinked_resource("link", "file:///"));
         assert!(is_unlinked_resource("link", "file://"));
+    }
+
+    #[test]
+    fn portable_stub_detection_distinguishes_stubs_from_full_paths_and_web_links() {
+        assert!(is_portable_stub("folder", "orion"));
+        assert!(is_portable_stub("folder", "My Docs"));
+        assert!(is_portable_stub("link", "file:cv.pdf"));
+        assert!(is_portable_stub("link", "FILE:scales #1.pdf"));
+
+        assert!(!is_portable_stub("folder", r"C:\Users\alice\orion"));
+        assert!(!is_portable_stub("folder", "/Users/alice/orion"));
+        assert!(!is_portable_stub("folder", "C:"));
+        assert!(!is_portable_stub("folder", ""));
+        assert!(!is_portable_stub("link", "file:///C:/Users/alice/cv.pdf"));
+        assert!(!is_portable_stub("link", "file:///Users/alice/cv.pdf"));
+        assert!(!is_portable_stub("link", "file://nas/share/cv.pdf"));
+        assert!(!is_portable_stub("link", "file:"));
+        assert!(!is_portable_stub("link", "https://example.com/cv.pdf"));
     }
 
     #[cfg(target_os = "windows")]

@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PackImportSummary, PackPreview } from "../api/packs";
 
-const { importWorkspacePack } = vi.hoisted(() => ({
+const { previewWorkspacePack, importWorkspacePack } = vi.hoisted(() => ({
+  previewWorkspacePack: vi.fn(),
   importWorkspacePack: vi.fn(),
 }));
 
@@ -12,6 +13,7 @@ vi.mock("../api/packs", async () => {
   );
   return {
     ...actual,
+    previewWorkspacePack,
     importWorkspacePack,
   };
 });
@@ -129,9 +131,19 @@ describe("ImportPackDialog", () => {
     expect(guitarCheckbox).toBeChecked();
     expect(conflictCheckbox).toBeChecked();
 
-    // Conflict flag is shown clearly.
-    expect(screen.getByText(/Conflict/i)).toBeInTheDocument();
-    expect(screen.getByText(/Will skip/i)).toBeInTheDocument();
+    // Conflict flag is shown clearly and defaults to Merge missing items.
+    expect(screen.getByText(/^Conflict$/i)).toBeInTheDocument();
+    const conflictSelect = screen.getByLabelText(
+      /Conflict action for Existing Hub/i
+    ) as HTMLSelectElement;
+    expect(conflictSelect.value).toBe("merge");
+    expect(
+      Array.from(conflictSelect.options).map((o) => [o.value, o.text])
+    ).toEqual([
+      ["merge", "Merge missing items"],
+      ["copy", "Import as copy"],
+      ["skip", "Skip"],
+    ]);
 
     // Scripts review notice shows count and expands titles + types on click.
     expect(screen.getByText(/contains 2 scripts/i)).toBeInTheDocument();
@@ -144,7 +156,27 @@ describe("ImportPackDialog", () => {
     expect(screen.getByText("zsh")).toBeInTheDocument();
   });
 
-  it("submits selected workspace choices, displays the post-import summary, and reports completion", async () => {
+  it("submits per-workspace conflict choices (defaulting to merge) and supports Apply to all conflicts", async () => {
+    const multiConflictPreview: PackPreview = {
+      ...READY_PREVIEW,
+      workspaces: [
+        READY_PREVIEW.workspaces[0],
+        READY_PREVIEW.workspaces[1],
+        {
+          packWorkspaceId: "pw-3",
+          name: "Work Hub",
+          color: "#6366f1",
+          icon: null,
+          resourceCount: 2,
+          scriptCount: 0,
+          taskCount: 0,
+          envVarCount: 1,
+          conflict: true,
+          existingWorkspaceId: "local-2",
+          existingWorkspaceName: "Work Hub",
+        },
+      ],
+    };
     importWorkspacePack.mockResolvedValueOnce(SAMPLE_SUMMARY);
     const onCompleted = vi.fn();
 
@@ -152,15 +184,39 @@ describe("ImportPackDialog", () => {
       <ImportPackDialog
         fileName="guitar.orionpack"
         fileText="RAW_PACK_TEXT"
-        preview={READY_PREVIEW}
+        preview={multiConflictPreview}
         onCancel={vi.fn()}
         onCompleted={onCompleted}
         onError={vi.fn()}
       />
     );
 
-    // Uncheck the conflicting workspace before confirming.
-    fireEvent.click(screen.getByLabelText("Existing Hub"));
+    const applyAll = screen.getByLabelText(
+      /Apply to all conflicts/i
+    ) as HTMLSelectElement;
+    const existingSelect = screen.getByLabelText(
+      /Conflict action for Existing Hub/i
+    ) as HTMLSelectElement;
+    const workSelect = screen.getByLabelText(
+      /Conflict action for Work Hub/i
+    ) as HTMLSelectElement;
+
+    expect(applyAll.value).toBe("merge");
+    expect(existingSelect.value).toBe("merge");
+    expect(workSelect.value).toBe("merge");
+
+    // Apply "copy" to all conflicts in one action.
+    fireEvent.change(applyAll, { target: { value: "copy" } });
+    expect(existingSelect.value).toBe("copy");
+    expect(workSelect.value).toBe("copy");
+
+    // Override a single conflict to "skip"; apply-all reflects mixed state.
+    fireEvent.change(workSelect, { target: { value: "skip" } });
+    expect(existingSelect.value).toBe("copy");
+    expect(workSelect.value).toBe("skip");
+    expect(applyAll.value).toBe("");
+
+    // Uncheck non-conflicting workspace? Keep all checked and confirm.
     fireEvent.click(screen.getByRole("button", { name: /Import/i }));
 
     await waitFor(() => {
@@ -170,11 +226,16 @@ describe("ImportPackDialog", () => {
           {
             packWorkspaceId: "pw-1",
             include: true,
-            conflictAction: "skip",
+            conflictAction: "merge",
           },
           {
             packWorkspaceId: "pw-2",
-            include: false,
+            include: true,
+            conflictAction: "copy",
+          },
+          {
+            packWorkspaceId: "pw-3",
+            include: true,
             conflictAction: "skip",
           },
         ],
@@ -195,9 +256,96 @@ describe("ImportPackDialog", () => {
     expect(onCompleted).toHaveBeenCalledWith(SAMPLE_SUMMARY);
   });
 
-  it("cancels on Cancel or Escape without importing and handles needsPassword previews", () => {
+  it("prompts for password up front on encrypted files, reports wrong password inline, and unlocks for import", async () => {
+    const onError = vi.fn();
+    previewWorkspacePack
+      .mockRejectedValueOnce("The password is wrong, or the file is damaged.")
+      .mockResolvedValueOnce({
+        ...READY_PREVIEW,
+        fileKind: "fullBackup",
+      });
+    importWorkspacePack.mockResolvedValueOnce({
+      ...SAMPLE_SUMMARY,
+      workspacesMerged: 1,
+      workspacesSkipped: 0,
+      firstWorkspaceId: "local-1",
+    });
+
+    render(
+      <ImportPackDialog
+        fileName="secret-backup.json"
+        fileText="ENCRYPTED_ENVELOPE"
+        preview={{
+          status: "needsPassword",
+          fileKind: null,
+          sourceOs: null,
+          exportedAt: null,
+          workspaces: [],
+          scripts: [],
+        }}
+        onCancel={vi.fn()}
+        onCompleted={vi.fn()}
+        onError={onError}
+      />
+    );
+
+    const passwordInput = screen.getByLabelText("Password");
+    const unlockBtn = screen.getByRole("button", { name: /Unlock/i });
+    expect(unlockBtn).toBeDisabled();
+
+    // Wrong password shows inline error and never imports.
+    fireEvent.change(passwordInput, { target: { value: "wrong-pw" } });
+    fireEvent.click(unlockBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/The password is wrong, or the file is damaged/i)
+      ).toBeInTheDocument();
+    });
+    expect(importWorkspacePack).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    // Right password unlocks into full-backup additive preview.
+    fireEvent.change(passwordInput, { target: { value: "right-pw" } });
+    fireEvent.click(unlockBtn);
+
+    await waitFor(() => {
+      expect(previewWorkspacePack).toHaveBeenLastCalledWith(
+        "ENCRYPTED_ENVELOPE",
+        "right-pw"
+      );
+      expect(screen.getByLabelText("Learn Guitar")).toBeChecked();
+    });
+    expect(screen.getByText(/Personal backup/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/environment variable values intact/i)
+    ).toBeInTheDocument();
+
+    // Confirming passes the unlocked password through to importWorkspacePack.
+    fireEvent.click(screen.getByRole("button", { name: /Import/i }));
+    await waitFor(() => {
+      expect(importWorkspacePack).toHaveBeenCalledWith(
+        "ENCRYPTED_ENVELOPE",
+        [
+          {
+            packWorkspaceId: "pw-1",
+            include: true,
+            conflictAction: "merge",
+          },
+          {
+            packWorkspaceId: "pw-2",
+            include: true,
+            conflictAction: "merge",
+          },
+        ],
+        "right-pw"
+      );
+    });
+  });
+
+  it("cancels on Cancel or Escape without importing", () => {
     const onCancel = vi.fn();
-    const { rerender } = render(
+    render(
       <ImportPackDialog
         fileName="guitar.orionpack"
         fileText="RAW_PACK_TEXT"
@@ -211,25 +359,5 @@ describe("ImportPackDialog", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(importWorkspacePack).not.toHaveBeenCalled();
-
-    rerender(
-      <ImportPackDialog
-        fileName="secret.orionpack"
-        fileText="ENC_TEXT"
-        preview={{
-          status: "needsPassword",
-          fileKind: null,
-          sourceOs: null,
-          exportedAt: null,
-          workspaces: [],
-          scripts: [],
-        }}
-        onCancel={onCancel}
-        onCompleted={vi.fn()}
-        onError={vi.fn()}
-      />
-    );
-
-    expect(screen.getByText(/encrypted/i)).toBeInTheDocument();
   });
 });

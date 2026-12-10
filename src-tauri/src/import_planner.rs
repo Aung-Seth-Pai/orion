@@ -12,7 +12,10 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::commands::normalize_target_path;
+use crate::models::BackupPayload;
 use crate::pack_codec::WorkspacePack;
+use crate::path_portability;
 use crate::platform;
 
 const MAX_WORKSPACE_NAME: usize = 100;
@@ -35,13 +38,12 @@ pub enum PackFileKind {
 }
 
 /// How to handle a workspace whose trimmed, case-insensitive name already exists.
-///
-/// COMPROMISE(028): `merge` (default) and `copy` conflict resolution modes are
-/// deferred to `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConflictAction {
     #[default]
+    Merge,
+    Copy,
     Skip,
 }
 
@@ -255,6 +257,72 @@ impl ImportPackInput {
                 .collect(),
         }
     }
+
+    /// Converts a full personal backup (v1 or v2) into the additive import
+    /// input shape, retaining env var values and workspace-scoped items while
+    /// omitting global scripts and timer logs.
+    pub fn from_backup_payload(payload: BackupPayload) -> Self {
+        Self {
+            source_os: None,
+            exported_at: (!payload.exported_at.trim().is_empty()).then_some(payload.exported_at),
+            workspaces: payload
+                .workspaces
+                .into_iter()
+                .map(|w| ImportWorkspaceInput {
+                    id: w.id,
+                    name: w.name,
+                    color: w.color,
+                    icon: w.icon,
+                    sort_order: w.sort_order,
+                })
+                .collect(),
+            resources: payload
+                .resources
+                .into_iter()
+                .map(|r| ImportResourceInput {
+                    workspace_id: r.workspace_id,
+                    resource_type: r.resource_type,
+                    title: r.title,
+                    target_path: r.target_path,
+                    preferred_app: r.preferred_app,
+                    profile_name: r.profile_name,
+                    sort_order: r.sort_order,
+                })
+                .collect(),
+            automation_scripts: payload
+                .automation_scripts
+                .into_iter()
+                .filter_map(|s| {
+                    let workspace_id = s.workspace_id?;
+                    Some(ImportScriptInput {
+                        workspace_id,
+                        title: s.title,
+                        script_type: s.script_type,
+                        script_content: s.script_content,
+                        sort_order: s.sort_order,
+                    })
+                })
+                .collect(),
+            tasks: payload
+                .tasks
+                .into_iter()
+                .map(|t| ImportTaskInput {
+                    workspace_id: t.workspace_id,
+                    title: t.title,
+                    is_completed: t.is_completed,
+                })
+                .collect(),
+            env_vars: payload
+                .workspace_env_vars
+                .into_iter()
+                .map(|e| ImportEnvVarInput {
+                    workspace_id: e.workspace_id,
+                    env_key: e.env_key,
+                    env_value: e.env_value,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -264,9 +332,41 @@ pub struct ExistingWorkspaceSnapshot {
     pub sort_order: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExistingResourceSnapshot {
+    pub workspace_id: String,
+    pub resource_type: String,
+    pub target_path: String,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExistingScriptSnapshot {
+    pub workspace_id: String,
+    pub title: String,
+    pub script_type: String,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExistingTaskSnapshot {
+    pub workspace_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExistingEnvVarSnapshot {
+    pub workspace_id: String,
+    pub env_key: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RecipientSnapshot {
     pub existing_workspaces: Vec<ExistingWorkspaceSnapshot>,
+    pub existing_resources: Vec<ExistingResourceSnapshot>,
+    pub existing_scripts: Vec<ExistingScriptSnapshot>,
+    pub existing_tasks: Vec<ExistingTaskSnapshot>,
+    pub existing_env_vars: Vec<ExistingEnvVarSnapshot>,
     pub max_workspace_sort_order: Option<i64>,
 }
 
@@ -276,24 +376,102 @@ pub fn normalize_workspace_name(name: &str) -> String {
 }
 
 pub fn load_recipient_snapshot(conn: &rusqlite::Connection) -> Result<RecipientSnapshot, String> {
-    let mut stmt = conn
-        .prepare("SELECT id, name, sort_order FROM workspaces ORDER BY sort_order ASC, rowid ASC")
-        .map_err(|e| format!("failed to prepare recipient snapshot query: {e}"))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(ExistingWorkspaceSnapshot {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                sort_order: row.get(2)?,
+    let existing_workspaces = {
+        let mut stmt = conn
+            .prepare("SELECT id, name, sort_order FROM workspaces ORDER BY sort_order ASC, rowid ASC")
+            .map_err(|e| format!("failed to prepare recipient snapshot query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ExistingWorkspaceSnapshot {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    sort_order: row.get(2)?,
+                })
             })
-        })
-        .map_err(|e| format!("failed to query recipient workspaces: {e}"))?;
-    let existing_workspaces = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("failed to read recipient workspace row: {e}"))?;
+            .map_err(|e| format!("failed to query recipient workspaces: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read recipient workspace row: {e}"))?
+    };
+
+    let existing_resources = {
+        let mut stmt = conn
+            .prepare("SELECT workspace_id, type, target_path, sort_order FROM resources")
+            .map_err(|e| format!("failed to prepare recipient resources query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ExistingResourceSnapshot {
+                    workspace_id: row.get(0)?,
+                    resource_type: row.get(1)?,
+                    target_path: row.get(2)?,
+                    sort_order: row.get(3)?,
+                })
+            })
+            .map_err(|e| format!("failed to query recipient resources: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read recipient resource row: {e}"))?
+    };
+
+    let existing_scripts = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT workspace_id, title, script_type, sort_order
+                 FROM automation_scripts
+                 WHERE workspace_id IS NOT NULL",
+            )
+            .map_err(|e| format!("failed to prepare recipient scripts query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ExistingScriptSnapshot {
+                    workspace_id: row.get(0)?,
+                    title: row.get(1)?,
+                    script_type: row.get(2)?,
+                    sort_order: row.get(3)?,
+                })
+            })
+            .map_err(|e| format!("failed to query recipient scripts: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read recipient script row: {e}"))?
+    };
+
+    let existing_tasks = {
+        let mut stmt = conn
+            .prepare("SELECT workspace_id, title FROM tasks")
+            .map_err(|e| format!("failed to prepare recipient tasks query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ExistingTaskSnapshot {
+                    workspace_id: row.get(0)?,
+                    title: row.get(1)?,
+                })
+            })
+            .map_err(|e| format!("failed to query recipient tasks: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read recipient task row: {e}"))?
+    };
+
+    let existing_env_vars = {
+        let mut stmt = conn
+            .prepare("SELECT workspace_id, env_key FROM workspace_env_vars")
+            .map_err(|e| format!("failed to prepare recipient env vars query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ExistingEnvVarSnapshot {
+                    workspace_id: row.get(0)?,
+                    env_key: row.get(1)?,
+                })
+            })
+            .map_err(|e| format!("failed to query recipient env vars: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read recipient env var row: {e}"))?
+    };
+
     let max_workspace_sort_order = existing_workspaces.iter().map(|w| w.sort_order).max();
     Ok(RecipientSnapshot {
         existing_workspaces,
+        existing_resources,
+        existing_scripts,
+        existing_tasks,
+        existing_env_vars,
         max_workspace_sort_order,
     })
 }
@@ -594,8 +772,36 @@ fn validate_pack_env_var(e: &ImportEnvVarInput) -> Result<String, String> {
     Ok(key.to_string())
 }
 
-/// Purely computes the full additive import plan (fresh IDs, sort orders,
-/// validation, and skipped reasons) against `snapshot`.
+fn canonical_resource_target(resource_type: &str, target_path: &str) -> String {
+    let normalized = normalize_target_path(resource_type, target_path)
+        .unwrap_or_else(|_| target_path.trim().to_string());
+    normalized.trim().to_lowercase()
+}
+
+fn next_copy_name(base_name: &str, known_names: &HashSet<String>) -> String {
+    let base = base_name.trim();
+    let mut n: usize = 2;
+    loop {
+        let suffix = format!(" ({n})");
+        let candidate = if base.len() + suffix.len() <= MAX_WORKSPACE_NAME {
+            format!("{base}{suffix}")
+        } else {
+            let max_base = MAX_WORKSPACE_NAME.saturating_sub(suffix.len());
+            let mut end = max_base.min(base.len());
+            while end > 0 && !base.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}{suffix}", base[..end].trim_end())
+        };
+        if !known_names.contains(&normalize_workspace_name(&candidate)) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Purely computes the full additive import plan (fresh IDs, merge deduplication,
+/// copy suffixing, sort orders, validation, and skipped reasons) against `snapshot`.
 pub fn plan_import(
     input: &ImportPackInput,
     snapshot: &RecipientSnapshot,
@@ -608,11 +814,18 @@ pub fn plan_import(
         .map(|c| (c.pack_workspace_id.as_str(), c))
         .collect();
 
-    let mut known_names: HashSet<String> = snapshot
+    let mut ws_id_by_norm: HashMap<String, String> = snapshot
         .existing_workspaces
         .iter()
-        .map(|w| normalize_workspace_name(&w.name))
+        .map(|w| (normalize_workspace_name(&w.name), w.id.clone()))
         .collect();
+    let mut known_names: HashSet<String> = ws_id_by_norm.keys().cloned().collect();
+    let existing_ws_ids: HashSet<String> = snapshot
+        .existing_workspaces
+        .iter()
+        .map(|w| w.id.clone())
+        .collect();
+    let mut merged_existing_ids: HashSet<String> = HashSet::new();
 
     let mut next_ws_sort_order = snapshot.max_workspace_sort_order.map_or(0, |m| m + 1);
     let mut ws_id_map: HashMap<String, String> = HashMap::new();
@@ -649,9 +862,6 @@ pub fn plan_import(
 
         let norm = normalize_workspace_name(trimmed);
         if known_names.contains(&norm) {
-            // COMPROMISE(028): Conflicts only offer Skip in this tracer bullet;
-            // `merge` and `copy` are resolved in
-            // `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`.
             match choice.conflict_action {
                 ConflictAction::Skip => {
                     plan.summary.workspaces_skipped += 1;
@@ -661,12 +871,47 @@ pub fn plan_import(
                         reason: "A workspace with this name already exists".to_string(),
                     });
                 }
+                ConflictAction::Merge => {
+                    if let Some(target_id) = ws_id_by_norm.get(&norm).cloned() {
+                        ws_id_map.insert(w.id.clone(), target_id.clone());
+                        if existing_ws_ids.contains(&target_id)
+                            && merged_existing_ids.insert(target_id.clone())
+                        {
+                            plan.summary.workspaces_merged += 1;
+                        }
+                        if plan.summary.first_workspace_id.is_none() {
+                            plan.summary.first_workspace_id = Some(target_id);
+                        }
+                    }
+                }
+                ConflictAction::Copy => {
+                    let copy_name = next_copy_name(trimmed, &known_names);
+                    let copy_norm = normalize_workspace_name(&copy_name);
+                    let new_id = Uuid::new_v4().to_string();
+                    known_names.insert(copy_norm.clone());
+                    ws_id_by_norm.insert(copy_norm, new_id.clone());
+                    ws_id_map.insert(w.id.clone(), new_id.clone());
+
+                    plan.workspaces.push(PlannedWorkspace {
+                        id: new_id.clone(),
+                        name: copy_name,
+                        color: clean_opt(&w.color),
+                        icon: clean_opt(&w.icon),
+                        sort_order: next_ws_sort_order,
+                    });
+                    next_ws_sort_order += 1;
+                    plan.summary.workspaces_added += 1;
+                    if plan.summary.first_workspace_id.is_none() {
+                        plan.summary.first_workspace_id = Some(new_id);
+                    }
+                }
             }
             continue;
         }
 
         let new_id = Uuid::new_v4().to_string();
-        known_names.insert(norm);
+        known_names.insert(norm.clone());
+        ws_id_by_norm.insert(norm, new_id.clone());
         ws_id_map.insert(w.id.clone(), new_id.clone());
 
         plan.workspaces.push(PlannedWorkspace {
@@ -683,13 +928,73 @@ pub fn plan_import(
         }
     }
 
+    // Seed per-workspace sort-order cursors and deduplication sets from existing recipient state.
     let mut next_resource_sort: HashMap<String, i64> = HashMap::new();
+    let mut seen_resource_targets: HashSet<(String, String, String)> = HashSet::new();
+    let mut seen_local_bare_names: HashSet<(String, String, String)> = HashSet::new();
+    for er in &snapshot.existing_resources {
+        let entry = next_resource_sort.entry(er.workspace_id.clone()).or_insert(0);
+        if er.sort_order + 1 > *entry {
+            *entry = er.sort_order + 1;
+        }
+        let rt = er.resource_type.trim().to_lowercase();
+        let canonical = canonical_resource_target(&rt, &er.target_path);
+        seen_resource_targets.insert((er.workspace_id.clone(), rt.clone(), canonical));
+        if path_portability::is_local_resource(&rt, &er.target_path) {
+            if let Some(bare) = path_portability::bare_name(&rt, &er.target_path) {
+                seen_local_bare_names.insert((er.workspace_id.clone(), rt, bare.to_lowercase()));
+            }
+        }
+    }
+
     for r in &input.resources {
         let Some(target_ws_id) = ws_id_map.get(&r.workspace_id) else {
             continue;
         };
         match validate_pack_resource(r) {
             Ok((resource_type, title, target_path, preferred_app)) => {
+                let canonical = canonical_resource_target(&resource_type, &target_path);
+                let exact_dup = seen_resource_targets.contains(&(
+                    target_ws_id.clone(),
+                    resource_type.clone(),
+                    canonical.clone(),
+                ));
+                let stub_dup = !exact_dup
+                    && path_portability::is_portable_stub(&resource_type, &target_path)
+                    && path_portability::bare_name(&resource_type, &target_path).is_some_and(
+                        |bare| {
+                            seen_local_bare_names.contains(&(
+                                target_ws_id.clone(),
+                                resource_type.clone(),
+                                bare.to_lowercase(),
+                            ))
+                        },
+                    );
+                if exact_dup || stub_dup {
+                    plan.summary.resources_skipped += 1;
+                    plan.summary.skipped_items.push(SkippedImportItem {
+                        kind: "resource".to_string(),
+                        title,
+                        reason: "Already exists in workspace".to_string(),
+                    });
+                    continue;
+                }
+
+                seen_resource_targets.insert((
+                    target_ws_id.clone(),
+                    resource_type.clone(),
+                    canonical,
+                ));
+                if path_portability::is_local_resource(&resource_type, &target_path) {
+                    if let Some(bare) = path_portability::bare_name(&resource_type, &target_path) {
+                        seen_local_bare_names.insert((
+                            target_ws_id.clone(),
+                            resource_type.clone(),
+                            bare.to_lowercase(),
+                        ));
+                    }
+                }
+
                 let entry = next_resource_sort.entry(target_ws_id.clone()).or_insert(0);
                 let sort_order = *entry;
                 *entry += 1;
@@ -717,12 +1022,40 @@ pub fn plan_import(
     }
 
     let mut next_script_sort: HashMap<String, i64> = HashMap::new();
+    let mut seen_scripts: HashSet<(String, String, String)> = HashSet::new();
+    for es in &snapshot.existing_scripts {
+        let entry = next_script_sort.entry(es.workspace_id.clone()).or_insert(0);
+        if es.sort_order + 1 > *entry {
+            *entry = es.sort_order + 1;
+        }
+        seen_scripts.insert((
+            es.workspace_id.clone(),
+            es.title.trim().to_lowercase(),
+            es.script_type.trim().to_lowercase(),
+        ));
+    }
+
     for s in &input.automation_scripts {
         let Some(target_ws_id) = ws_id_map.get(&s.workspace_id) else {
             continue;
         };
         match validate_pack_script(s) {
             Ok((title, script_type)) => {
+                let dedupe_key = (
+                    target_ws_id.clone(),
+                    title.to_lowercase(),
+                    script_type.to_lowercase(),
+                );
+                if !seen_scripts.insert(dedupe_key) {
+                    plan.summary.scripts_skipped += 1;
+                    plan.summary.skipped_items.push(SkippedImportItem {
+                        kind: "script".to_string(),
+                        title,
+                        reason: "Already exists in workspace".to_string(),
+                    });
+                    continue;
+                }
+
                 let entry = next_script_sort.entry(target_ws_id.clone()).or_insert(0);
                 let sort_order = *entry;
                 *entry += 1;
@@ -757,12 +1090,27 @@ pub fn plan_import(
         }
     }
 
+    let mut seen_tasks: HashSet<(String, String)> = snapshot
+        .existing_tasks
+        .iter()
+        .map(|et| (et.workspace_id.clone(), et.title.trim().to_lowercase()))
+        .collect();
+
     for t in &input.tasks {
         let Some(target_ws_id) = ws_id_map.get(&t.workspace_id) else {
             continue;
         };
         match validate_pack_task(t) {
             Ok(title) => {
+                if !seen_tasks.insert((target_ws_id.clone(), title.to_lowercase())) {
+                    plan.summary.tasks_skipped += 1;
+                    plan.summary.skipped_items.push(SkippedImportItem {
+                        kind: "task".to_string(),
+                        title,
+                        reason: "Already exists in workspace".to_string(),
+                    });
+                    continue;
+                }
                 plan.tasks.push(PlannedTask {
                     id: Uuid::new_v4().to_string(),
                     workspace_id: target_ws_id.clone(),
@@ -782,7 +1130,11 @@ pub fn plan_import(
         }
     }
 
-    let mut seen_env_keys: HashSet<(String, String)> = HashSet::new();
+    let mut seen_env_keys: HashSet<(String, String)> = snapshot
+        .existing_env_vars
+        .iter()
+        .map(|ee| (ee.workspace_id.clone(), ee.env_key.trim().to_string()))
+        .collect();
     for e in &input.env_vars {
         let Some(target_ws_id) = ws_id_map.get(&e.workspace_id) else {
             continue;
@@ -794,7 +1146,7 @@ pub fn plan_import(
                     plan.summary.skipped_items.push(SkippedImportItem {
                         kind: "envVar".to_string(),
                         title: key,
-                        reason: "Duplicate variable key in workspace".to_string(),
+                        reason: "Already exists in workspace".to_string(),
                     });
                     continue;
                 }
