@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../types";
 
-const { exportPackToFile } = vi.hoisted(() => ({
+const { exportPackToFile, scanPackExport } = vi.hoisted(() => ({
   exportPackToFile: vi.fn(),
+  scanPackExport: vi.fn(),
 }));
 
 vi.mock("../api/packs", async () => {
@@ -11,6 +12,7 @@ vi.mock("../api/packs", async () => {
   return {
     ...actual,
     exportPackToFile,
+    scanPackExport,
   };
 });
 
@@ -39,10 +41,11 @@ const WORKSPACES: Workspace[] = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  scanPackExport.mockResolvedValue([]);
 });
 
 describe("ShareExportDialog", () => {
-  it("initializes with Scripts and Env var keys checked, Tasks unchecked, and Portable stubs selected", () => {
+  it("initializes with Scripts and Env var keys checked, Tasks unchecked, and Portable stubs selected", async () => {
     render(
       <ShareExportDialog
         workspaces={WORKSPACES}
@@ -63,6 +66,10 @@ describe("ShareExportDialog", () => {
     expect(screen.getByLabelText(/Portable stubs/i)).toBeChecked();
     expect(screen.getByLabelText(/Include full paths/i)).not.toBeChecked();
     expect(screen.getByLabelText(/Exclude local items/i)).not.toBeChecked();
+
+    await waitFor(() => {
+      expect(scanPackExport).toHaveBeenCalledWith(["ws-1"], true);
+    });
   });
 
   it("disables export until at least one workspace is selected and submits single-select with suggested name", async () => {
@@ -98,7 +105,8 @@ describe("ShareExportDialog", () => {
         includeTasks: false,
         localPathMode: "portable_stubs",
       },
-      "Learn Guitar"
+      "Learn Guitar",
+      null
     );
     expect(onError).toHaveBeenCalledWith(null);
   });
@@ -135,6 +143,7 @@ describe("ShareExportDialog", () => {
         includeTasks: true,
         localPathMode: "exclude",
       },
+      null,
       null
     );
   });
@@ -180,5 +189,132 @@ describe("ShareExportDialog", () => {
       expect(onError).toHaveBeenCalledWith("disk full");
     });
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("displays non-blocking secret-scan warnings and refreshes them when selection or scripts toggle changes", async () => {
+    scanPackExport
+      .mockResolvedValueOnce([
+        {
+          scriptId: "s1",
+          workspaceId: "ws-1",
+          scriptTitle: "Deploy Prod",
+          matches: [
+            { kind: "homePath" },
+            { kind: "username" },
+            { kind: "envValue", envKey: "SPOTIFY_TOKEN" },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          scriptId: "s1",
+          workspaceId: "ws-1",
+          scriptTitle: "Deploy Prod",
+          matches: [{ kind: "homePath" }],
+        },
+        {
+          scriptId: "s2",
+          workspaceId: "ws-2",
+          scriptTitle: "Sync Keys",
+          matches: [{ kind: "envValue", envKey: "CORP_SECRET" }],
+        },
+      ]);
+
+    render(
+      <ShareExportDialog
+        workspaces={WORKSPACES}
+        initialWorkspaceId="ws-1"
+        onCancel={vi.fn()}
+        onExported={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(scanPackExport).toHaveBeenCalledWith(["ws-1"], true);
+    });
+    const warningBanner = await screen.findByRole("status", {
+      name: "Script secret warnings",
+    });
+    expect(within(warningBanner).getByText("Deploy Prod")).toBeInTheDocument();
+    expect(within(warningBanner).getByText(/home path/i)).toBeInTheDocument();
+    expect(within(warningBanner).getByText(/username/i)).toBeInTheDocument();
+    expect(within(warningBanner).getByText(/SPOTIFY_TOKEN/)).toBeInTheDocument();
+    // Warning is strictly non-blocking: export remains enabled.
+    expect(screen.getByRole("button", { name: /Export pack/i })).toBeEnabled();
+
+    // Selecting another workspace refreshes warnings.
+    fireEvent.click(screen.getByLabelText("Orion Core"));
+    await waitFor(() => {
+      expect(scanPackExport).toHaveBeenCalledWith(["ws-1", "ws-2"], true);
+    });
+    expect(await screen.findByText("Sync Keys")).toBeInTheDocument();
+    expect(screen.getByText(/CORP_SECRET/)).toBeInTheDocument();
+
+    // Turning off Scripts clears the warning block immediately.
+    fireEvent.click(screen.getByLabelText(/Scripts/i));
+    await waitFor(() => {
+      expect(screen.queryByText("Deploy Prod")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText("Sync Keys")).not.toBeInTheDocument();
+  });
+
+  it("supports optional password encryption toggle with matching validation and submits password", async () => {
+    exportPackToFile.mockResolvedValueOnce("C:\\packs\\learn-guitar.orionpack");
+    const onExported = vi.fn();
+
+    render(
+      <ShareExportDialog
+        workspaces={WORKSPACES}
+        initialWorkspaceId="ws-1"
+        onCancel={vi.fn()}
+        onExported={onExported}
+        onError={vi.fn()}
+      />
+    );
+
+    const encryptToggle = screen.getByLabelText(/Encrypt with password/i);
+    expect(encryptToggle).not.toBeChecked();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+
+    fireEvent.click(encryptToggle);
+    expect(encryptToggle).toBeChecked();
+
+    const passwordInput = screen.getByLabelText("Password");
+    const confirmInput = screen.getByLabelText("Confirm password");
+    const exportBtn = screen.getByRole("button", { name: /export/i });
+
+    expect(exportBtn).toBeDisabled();
+    expect(screen.getByText(/cannot be opened/i)).toBeInTheDocument();
+
+    fireEvent.change(passwordInput, { target: { value: "four-random-words" } });
+    fireEvent.change(confirmInput, { target: { value: "four-random-wordz" } });
+    expect(screen.getByText(/do not match/i)).toBeInTheDocument();
+    expect(exportBtn).toBeDisabled();
+
+    // Show/hide password toggle works.
+    expect(passwordInput).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByLabelText("Show password"));
+    expect(passwordInput).toHaveAttribute("type", "text");
+
+    fireEvent.change(confirmInput, { target: { value: "four-random-words" } });
+    expect(exportBtn).toBeEnabled();
+
+    fireEvent.click(exportBtn);
+
+    await waitFor(() => {
+      expect(onExported).toHaveBeenCalledWith("C:\\packs\\learn-guitar.orionpack");
+    });
+    expect(exportPackToFile).toHaveBeenCalledWith(
+      ["ws-1"],
+      {
+        includeScripts: true,
+        includeEnvKeys: true,
+        includeTasks: false,
+        localPathMode: "portable_stubs",
+      },
+      "Learn Guitar",
+      "four-random-words"
+    );
   });
 });

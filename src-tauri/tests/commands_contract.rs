@@ -1209,3 +1209,79 @@ fn export_pack_to_file_command_and_camel_case_options_contract() {
         orion_lib::path_portability::LocalPathExportMode::PortableStubs
     );
 }
+
+
+#[test]
+fn scan_pack_export_command_and_camel_case_warning_contract() {
+    let cmd_ptr = commands::scan_pack_export as *const () as usize;
+    assert_ne!(cmd_ptr, 0);
+
+    let conn = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &conn,
+        serde_json::from_value(json!({ "name": "Deploy Hub" })).unwrap(),
+    )
+    .unwrap();
+    commands::set_env_var_in_conn(&conn, &ws.id, "API_SECRET", "top-secret-token-42").unwrap();
+    let script = commands::create_script_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "title": "Push Release",
+            "scriptType": "python",
+            "scriptContent": r#"print(r"C:\Users\alice\repo", "top-secret-token-42")"#
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Global script must not be scanned for workspace packs.
+    commands::create_script_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": null,
+            "title": "Global Script",
+            "scriptType": "python",
+            "scriptContent": r#"print(r"C:\Users\alice\global", "top-secret-token-42")"#
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // When include_scripts is false, returns empty.
+    assert!(commands::scan_pack_export_from_conn(
+        &conn,
+        std::slice::from_ref(&ws.id),
+        false,
+        Some(r"C:\Users\alice"),
+        Some("alice"),
+    )
+    .unwrap()
+    .is_empty());
+
+    let warnings = commands::scan_pack_export_from_conn(
+        &conn,
+        std::slice::from_ref(&ws.id),
+        true,
+        Some(r"C:\Users\alice"),
+        Some("alice"),
+    )
+    .unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].script_id, script.id);
+
+    let warning_json = serde_json::to_value(&warnings[0]).unwrap();
+    assert_json_keys(
+        &warning_json,
+        &["scriptId", "workspaceId", "scriptTitle", "matches"],
+    );
+    assert_eq!(warning_json["scriptTitle"], "Push Release");
+    let matches = warning_json["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 3);
+    assert_json_keys(&matches[0], &["kind"]);
+    assert_eq!(matches[0]["kind"], "homePath");
+    assert_json_keys(&matches[1], &["kind"]);
+    assert_eq!(matches[1]["kind"], "username");
+    assert_json_keys(&matches[2], &["kind", "envKey"]);
+    assert_eq!(matches[2]["kind"], "envValue");
+    assert_eq!(matches[2]["envKey"], "API_SECRET");
+}

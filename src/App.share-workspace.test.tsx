@@ -11,6 +11,7 @@ const {
   getTasks,
   getScripts,
   exportPackToFile,
+  scanPackExport,
   listen,
 } = vi.hoisted(() => ({
   getWorkspaces: vi.fn(),
@@ -21,6 +22,7 @@ const {
   getTasks: vi.fn(),
   getScripts: vi.fn(),
   exportPackToFile: vi.fn(),
+  scanPackExport: vi.fn(),
   listen: vi.fn(),
 }));
 
@@ -92,6 +94,7 @@ vi.mock("./api/packs", async () => {
   return {
     ...actual,
     exportPackToFile,
+    scanPackExport,
   };
 });
 
@@ -128,6 +131,7 @@ beforeEach(() => {
   getWorkspaceTime.mockResolvedValue(0);
   getTasks.mockResolvedValue([]);
   getScripts.mockResolvedValue([]);
+  scanPackExport.mockResolvedValue([]);
 });
 
 describe("App workspace header Share workspace action", () => {

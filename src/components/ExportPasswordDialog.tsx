@@ -37,6 +37,102 @@ function describeLength(password: string): { text: string; tone: string } | null
   return { text: "Good length.", tone: "text-positive-ink" };
 }
 
+export interface PasswordEntryFieldsProps {
+  password: string;
+  confirm: string;
+  reveal: boolean;
+  onPasswordChange: (value: string) => void;
+  onConfirmChange: (value: string) => void;
+  onToggleReveal: () => void;
+  onSubmit?: () => void;
+  autoFocus?: boolean;
+  artifactNoun?: string;
+}
+
+/**
+ * Shared password + confirmation + visibility toggle + length hint fields
+ * reused by both personal backup export and optional workspace pack encryption.
+ */
+export function PasswordEntryFields({
+  password,
+  confirm,
+  reveal,
+  onPasswordChange,
+  onConfirmChange,
+  onToggleReveal,
+  onSubmit,
+  autoFocus = false,
+  artifactNoun = "backup",
+}: PasswordEntryFieldsProps) {
+  const mismatch = confirm.length > 0 && password !== confirm;
+  const hint = describeLength(password);
+
+  return (
+    <div className="mt-3 space-y-2">
+      <div className="flex items-center gap-2">
+        <input
+          type={reveal ? "text" : "password"}
+          value={password}
+          onChange={(e) => onPasswordChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") onSubmit?.();
+          }}
+          placeholder="Password"
+          aria-label="Password"
+          maxLength={256}
+          spellCheck={false}
+          autoFocus={autoFocus}
+          className="min-w-0 flex-1 rounded bg-raised px-2 py-1.5 text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
+        />
+        <button
+          type="button"
+          onClick={onToggleReveal}
+          title={reveal ? "Hide password" : "Show password"}
+          aria-label={reveal ? "Hide password" : "Show password"}
+          className="shrink-0 rounded p-1 text-ink-faint transition-colors hover:text-ink"
+        >
+          {reveal ? <EyeOff size={14} /> : <Eye size={14} />}
+        </button>
+      </div>
+
+      <input
+        type={reveal ? "text" : "password"}
+        value={confirm}
+        onChange={(e) => onConfirmChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onSubmit?.();
+        }}
+        placeholder="Confirm password"
+        aria-label="Confirm password"
+        maxLength={256}
+        spellCheck={false}
+        className="w-full rounded bg-raised px-2 py-1.5 text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
+      />
+
+      {mismatch ? (
+        <p className="text-[11px] text-danger-ink">
+          The two passwords do not match.
+        </p>
+      ) : (
+        hint && <p className={`text-[11px] ${hint.tone}`}>{hint.text}</p>
+      )}
+
+      {/*
+        Said before the export, not after. There is no key escrow and no
+        reset: the password is the only way in, and someone who learns
+        that later has already lost the encrypted file.
+      */}
+      <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint">
+        <AlertTriangle size={12} className="mt-0.5 shrink-0 text-caution-ink" />
+        <span>
+          Keep this password somewhere safe. If it is lost the {artifactNoun}{" "}
+          cannot be opened — by you or by anyone else.
+        </span>
+      </p>
+    </div>
+  );
+}
+
 /**
  * Asks for a password before the native save dialog opens.
  *
@@ -56,9 +152,7 @@ export default function ExportPasswordDialog({
   const [confirm, setConfirm] = useState("");
   const [reveal, setReveal] = useState(false);
 
-  const mismatch = confirm.length > 0 && password !== confirm;
   const ready = encrypt ? password.length > 0 && password === confirm : true;
-  const hint = describeLength(password);
 
   function submit() {
     if (!ready || busy) return;
@@ -104,67 +198,17 @@ export default function ExportPasswordDialog({
         </label>
 
         {encrypt ? (
-          <div className="mt-3 space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                type={reveal ? "text" : "password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") submit();
-                }}
-                placeholder="Password"
-                aria-label="Password"
-                maxLength={256}
-                spellCheck={false}
-                autoFocus
-                className="min-w-0 flex-1 rounded bg-raised px-2 py-1.5 text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
-              />
-              <button
-                onClick={() => setReveal((r) => !r)}
-                title={reveal ? "Hide password" : "Show password"}
-                aria-label={reveal ? "Hide password" : "Show password"}
-                className="shrink-0 rounded p-1 text-ink-faint transition-colors hover:text-ink"
-              >
-                {reveal ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
-            </div>
-
-            <input
-              type={reveal ? "text" : "password"}
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") submit();
-              }}
-              placeholder="Confirm password"
-              aria-label="Confirm password"
-              maxLength={256}
-              spellCheck={false}
-              className="w-full rounded bg-raised px-2 py-1.5 text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
-            />
-
-            {mismatch ? (
-              <p className="text-[11px] text-danger-ink">
-                The two passwords do not match.
-              </p>
-            ) : (
-              hint && <p className={`text-[11px] ${hint.tone}`}>{hint.text}</p>
-            )}
-
-            {/*
-              Said before the export, not after. There is no key escrow and no
-              reset: the password is the only way in, and someone who learns
-              that later has already lost the backup.
-            */}
-            <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint">
-              <AlertTriangle size={12} className="mt-0.5 shrink-0 text-caution-ink" />
-              <span>
-                Keep this password somewhere safe. If it is lost the backup
-                cannot be opened — by you or by anyone else.
-              </span>
-            </p>
-          </div>
+          <PasswordEntryFields
+            password={password}
+            confirm={confirm}
+            reveal={reveal}
+            onPasswordChange={setPassword}
+            onConfirmChange={setConfirm}
+            onToggleReveal={() => setReveal((r) => !r)}
+            onSubmit={submit}
+            autoFocus
+            artifactNoun="backup"
+          />
         ) : (
           <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-relaxed text-caution-ink">
             <AlertTriangle size={12} className="mt-0.5 shrink-0" />

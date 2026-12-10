@@ -17,13 +17,13 @@ See `issues/prd.md` sections **User Stories (43–45)**, **Implementation Decisi
 
 ## Acceptance criteria
 
-- [ ] Script Secret Scanner unit tests cover home path, username, and env value matches, the <4-char ignore threshold, case sensitivity rules, no echoed secrets, and unmodified script content
-- [ ] `scan_pack_export` IPC command is registered with camelCase JSON and pinned in `commands_contract.rs`
-- [ ] Pack Codec and `export_pack_to_file` support optional password encryption using the existing AES-256-GCM/Argon2id envelope, with contract tests covering encrypted round-trip, wrong-password rejection, and untouched destination on error
-- [ ] Share Export dialog displays inline non-blocking warnings refreshed on selection/scripts changes, and offers an "Encrypt with password" option reusing the password dialog pattern
-- [ ] Scripts are exported verbatim even when they trigger secret-scan warnings
-- [ ] Frontend Vitest/RTL tests cover warning display/refresh and the encryption toggle flow
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(027)` in the code wherever it lives in code
+- [x] Script Secret Scanner unit tests cover home path, username, and env value matches, the <4-char ignore threshold, case sensitivity rules, no echoed secrets, and unmodified script content
+- [x] `scan_pack_export` IPC command is registered with camelCase JSON and pinned in `commands_contract.rs`
+- [x] Pack Codec and `export_pack_to_file` support optional password encryption using the existing AES-256-GCM/Argon2id envelope, with contract tests covering encrypted round-trip, wrong-password rejection, and untouched destination on error
+- [x] Share Export dialog displays inline non-blocking warnings refreshed on selection/scripts changes, and offers an "Encrypt with password" option reusing the password dialog pattern
+- [x] Scripts are exported verbatim even when they trigger secret-scan warnings
+- [x] Frontend Vitest/RTL tests cover warning display/refresh and the encryption toggle flow
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(027)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -33,8 +33,8 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Optional password encryption in Share Export dialog and `export_pack_to_file` → full encrypted pack export (from `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`)
-- [ ] [skipped] Inline script secret-scan warnings before export → pre-export secret scanning in Share Export dialog (from `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`)
+- [x] [skipped] Optional password encryption in Share Export dialog and `export_pack_to_file` → full encrypted pack export (from `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`)
+- [x] [skipped] Inline script secret-scan warnings before export → pre-export secret scanning in Share Export dialog (from `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

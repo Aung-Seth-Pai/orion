@@ -521,6 +521,24 @@ pub fn legacy_data_dir() -> Option<PathBuf> {
         .map(|appdata| PathBuf::from(appdata).join("com.orion.cockpit"))
 }
 
+/// Current user's home directory, if set in the process environment.
+pub fn current_user_home_dir() -> Option<String> {
+    std::env::var("USERPROFILE")
+        .ok()
+        .or_else(|| std::env::var("HOME").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Current OS username, if set in the process environment.
+pub fn current_username() -> Option<String> {
+    std::env::var("USERNAME")
+        .ok()
+        .or_else(|| std::env::var("USER").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Last chance to adjust the tray icon once it exists. Nothing to do here; the
 /// macOS build uses it to mark the icon as a template.
 /// Nothing to do: Windows has no Dock, and the tray already owns restoring

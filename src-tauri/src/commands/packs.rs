@@ -3,6 +3,7 @@
 //! Keeps native save dialogs and filesystem writes on the Rust side so the
 //! webview never needs wildcard filesystem write grants (`E9`).
 
+use rusqlite::params_from_iter;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::task::spawn_blocking;
@@ -11,20 +12,133 @@ use crate::db::Db;
 use crate::pack_codec::{
     normalize_workspace_ids, suggested_pack_filename, write_pack_to_path, PackExportOptions,
 };
+use crate::platform;
+use crate::secret_scanner::{
+    scan_scripts, ScanEnvVarInput, ScanScriptInput, ScriptSecretWarning,
+};
 
 use super::lock_db;
 
+fn sql_placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Connection-level core behind [`scan_pack_export`].
+pub fn scan_pack_export_from_conn(
+    conn: &rusqlite::Connection,
+    workspace_ids: &[String],
+    include_scripts: bool,
+    home_dir: Option<&str>,
+    username: Option<&str>,
+) -> Result<Vec<ScriptSecretWarning>, String> {
+    if !include_scripts {
+        return Ok(Vec::new());
+    }
+    let requested = normalize_workspace_ids(workspace_ids);
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let ph = sql_placeholders(requested.len());
+
+    let scripts: Vec<ScanScriptInput> = {
+        let sql = format!(
+            "SELECT id, workspace_id, title, script_content
+             FROM automation_scripts
+             WHERE workspace_id IN ({ph})
+             ORDER BY sort_order ASC, created_at ASC, rowid ASC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("failed to prepare secret scan scripts query: {e}"))?;
+        let rows = stmt
+            .query_map(params_from_iter(requested.iter()), |row| {
+                Ok(ScanScriptInput {
+                    script_id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    script_title: row.get(2)?,
+                    script_content: row.get(3)?,
+                })
+            })
+            .map_err(|e| format!("failed to query scripts for secret scan: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read script row for secret scan: {e}"))?
+    };
+
+    if scripts.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let env_vars: Vec<ScanEnvVarInput> = {
+        let sql = format!(
+            "SELECT env_key, env_value
+             FROM workspace_env_vars
+             WHERE workspace_id IN ({ph})
+             ORDER BY workspace_id ASC, env_key COLLATE NOCASE ASC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("failed to prepare secret scan env vars query: {e}"))?;
+        let rows = stmt
+            .query_map(params_from_iter(requested.iter()), |row| {
+                Ok(ScanEnvVarInput {
+                    env_key: row.get(0)?,
+                    env_value: row.get(1)?,
+                })
+            })
+            .map_err(|e| format!("failed to query env vars for secret scan: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("failed to read env var row for secret scan: {e}"))?
+    };
+
+    Ok(scan_scripts(&scripts, home_dir, username, &env_vars))
+}
+
+/// Scans the selected workspaces' scripts for potential hard-coded secrets
+/// (home path, username, or current env var values) before pack export.
+#[tauri::command]
+pub async fn scan_pack_export(
+    db: State<'_, Db>,
+    workspace_ids: Vec<String>,
+    include_scripts: bool,
+) -> Result<Vec<ScriptSecretWarning>, String> {
+    if !include_scripts {
+        return Ok(Vec::new());
+    }
+    let normalized_ids = normalize_workspace_ids(&workspace_ids);
+    if normalized_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let home_dir = platform::current_user_home_dir();
+    let username = platform::current_username();
+    let conn = db.0.clone();
+    spawn_blocking(move || {
+        let guard = lock_db(&conn)?;
+        scan_pack_export_from_conn(
+            &guard,
+            &normalized_ids,
+            true,
+            home_dir.as_deref(),
+            username.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))?
+}
+
 /// Opens the native save dialog on the Rust side with a suggested `.orionpack`
-/// filename and writes the selected workspaces as a privacy-safe pack.
+/// filename and writes the selected workspaces as a privacy-safe pack,
+/// optionally sealed with the existing AES-256-GCM/Argon2id envelope when
+/// `password` is provided.
 ///
-/// Returning `None` means the user cancelled the dialog; no database read
-/// happens in that case. The pack is built completely before touching the
-/// destination path so errors leave any existing file untouched.
+/// Returning `None` means the user cancelled the dialog; no database read or
+/// Argon2id key derivation happens in that case. The pack is built (and
+/// encrypted, if requested) completely before touching the destination path so
+/// errors leave any existing file untouched.
 ///
-/// COMPROMISE(026): Optional password encryption in `export_pack_to_file` is
-/// deferred to `issues/027-script-secret-scanner-and-pack-encryption.md`.
-/// COMPROMISE(026): Inline pre-export script secret-scan warnings are deferred
-/// to `issues/027-script-secret-scanner-and-pack-encryption.md`.
 /// COMPROMISE(026): Real-desktop verification of the native `.orionpack` save
 /// dialog is deferred to `issues/031-real-desktop-qa-walkthrough-v070.md`.
 #[tauri::command]
@@ -34,6 +148,7 @@ pub async fn export_pack_to_file(
     workspace_ids: Vec<String>,
     options: PackExportOptions,
     suggested_name: Option<String>,
+    password: Option<String>,
 ) -> Result<Option<String>, String> {
     let normalized_ids = normalize_workspace_ids(&workspace_ids);
     if normalized_ids.is_empty() {
@@ -59,7 +174,7 @@ pub async fn export_pack_to_file(
             .map_err(|_| "save dialog closed unexpectedly".to_string())?
     };
 
-    // Cancel performs zero database work.
+    // Cancel performs zero database work and zero key derivation.
     let Some(file_path) = chosen else {
         return Ok(None);
     };
@@ -70,7 +185,7 @@ pub async fn export_pack_to_file(
     let conn = db.0.clone();
     let saved_path = spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        write_pack_to_path(&guard, &dest, &normalized_ids, &options)
+        write_pack_to_path(&guard, &dest, &normalized_ids, &options, password.as_deref())
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))??;

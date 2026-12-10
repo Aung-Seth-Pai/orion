@@ -1,11 +1,26 @@
-import { useState } from "react";
-import { Download, Loader2, Share2, ShieldCheck, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Download,
+  Loader2,
+  Lock,
+  Share2,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import {
   DEFAULT_PACK_EXPORT_OPTIONS,
   exportPackToFile,
+  scanPackExport,
 } from "../api/packs";
-import type { LocalPathExportMode, PackExportOptions } from "../api/packs";
+import type {
+  LocalPathExportMode,
+  PackExportOptions,
+  ScriptSecretWarning,
+  SecretMatch,
+} from "../api/packs";
 import type { Workspace } from "../types";
+import { PasswordEntryFields } from "./ExportPasswordDialog";
 
 export interface ShareExportDialogProps {
   workspaces: Workspace[];
@@ -39,6 +54,17 @@ const LOCAL_PATH_CHOICES: Array<{
   },
 ];
 
+function formatSecretMatch(match: SecretMatch): string {
+  switch (match.kind) {
+    case "homePath":
+      return "home path";
+    case "username":
+      return "username";
+    case "envValue":
+      return match.envKey ? `env var ${match.envKey}` : "env var value";
+  }
+}
+
 export default function ShareExportDialog({
   workspaces,
   initialWorkspaceId = null,
@@ -63,10 +89,50 @@ export default function ShareExportDialog({
   const [localPathMode, setLocalPathMode] = useState<LocalPathExportMode>(
     DEFAULT_PACK_EXPORT_OPTIONS.localPathMode
   );
+  const [warnings, setWarnings] = useState<ScriptSecretWarning[]>([]);
+  const [encryptWithPassword, setEncryptWithPassword] = useState(false);
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [revealPassword, setRevealPassword] = useState(false);
   const [exporting, setExporting] = useState(false);
+
+  const orderedSelected = useMemo(
+    () => workspaces.filter((w) => selectedIds.includes(w.id)).map((w) => w.id),
+    [workspaces, selectedIds]
+  );
+
+  const workspaceNameById = useMemo(
+    () => new Map(workspaces.map((w) => [w.id, w.name])),
+    [workspaces]
+  );
 
   const allSelected =
     workspaces.length > 0 && selectedIds.length === workspaces.length;
+
+  const passwordReady =
+    !encryptWithPassword ||
+    (password.length > 0 && password === confirmPassword);
+
+  useEffect(() => {
+    if (!includeScripts || orderedSelected.length === 0) {
+      setWarnings([]);
+      return;
+    }
+
+    let cancelled = false;
+    void scanPackExport(orderedSelected, true)
+      .then((found) => {
+        if (!cancelled) setWarnings(found);
+      })
+      .catch(() => {
+        // Scanning is advisory only and must never block exporting.
+        if (!cancelled) setWarnings([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [includeScripts, orderedSelected]);
 
   function toggleWorkspace(id: string) {
     setSelectedIds((prev) =>
@@ -82,14 +148,20 @@ export default function ShareExportDialog({
     }
   }
 
+  function handleEncryptToggle(checked: boolean) {
+    setEncryptWithPassword(checked);
+    if (!checked) {
+      setPassword("");
+      setConfirmPassword("");
+      setRevealPassword(false);
+    }
+  }
+
   async function handleExport() {
-    if (selectedIds.length === 0 || exporting) return;
+    if (orderedSelected.length === 0 || !passwordReady || exporting) return;
     onError(null);
     setExporting(true);
 
-    const orderedSelected = workspaces
-      .filter((w) => selectedIds.includes(w.id))
-      .map((w) => w.id);
     const suggestedName =
       orderedSelected.length === 1
         ? (workspaces.find((w) => w.id === orderedSelected[0])?.name ?? null)
@@ -106,7 +178,8 @@ export default function ShareExportDialog({
       const savedPath = await exportPackToFile(
         orderedSelected,
         options,
-        suggestedName
+        suggestedName,
+        encryptWithPassword ? password : null
       );
       if (savedPath) {
         onExported(savedPath);
@@ -252,6 +325,53 @@ export default function ShareExportDialog({
             </label>
           </fieldset>
 
+          {/* Inline non-blocking secret-scan warnings */}
+          {warnings.length > 0 && (
+            <div
+              role="status"
+              aria-label="Script secret warnings"
+              className="rounded-md border border-caution/40 bg-caution/10 p-3 text-xs"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle
+                  size={14}
+                  className="mt-0.5 shrink-0 text-caution-ink"
+                />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <p className="font-medium text-caution-ink">
+                    Possible personal paths or secrets in scripts
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-ink-muted">
+                    Scripts are still exported verbatim as written. Review these
+                    before sharing:
+                  </p>
+                  <ul className="space-y-1 text-[11px] text-ink">
+                    {warnings.map((w) => {
+                      const wsName = workspaceNameById.get(w.workspaceId);
+                      const detail = w.matches
+                        .map(formatSecretMatch)
+                        .join(", ");
+                      return (
+                        <li key={w.scriptId} className="leading-snug">
+                          <span className="font-medium text-ink-strong">
+                            {w.scriptTitle}
+                          </span>
+                          {orderedSelected.length > 1 && wsName && (
+                            <span className="text-ink-faint"> ({wsName})</span>
+                          )}
+                          <span className="text-ink-muted">
+                            {" "}
+                            — contains {detail}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Local paths radio */}
           <fieldset className="space-y-1.5">
             <legend className="mb-1 text-xs font-medium text-ink">
@@ -280,11 +400,42 @@ export default function ShareExportDialog({
             ))}
           </fieldset>
 
-          {/*
-            COMPROMISE(026): Inline pre-export script secret-scan warnings and
-            optional password encryption toggle are deferred to
-            issues/027-script-secret-scanner-and-pack-encryption.md.
-          */}
+          {/* Optional password encryption */}
+          <div className="rounded-md border border-rule/80 bg-raised/30 p-3">
+            <label className="flex cursor-default items-start gap-2 text-xs text-ink-strong">
+              <input
+                type="checkbox"
+                checked={encryptWithPassword}
+                onChange={(e) => handleEncryptToggle(e.target.checked)}
+                className="mt-0.5 accent-accent"
+              />
+              <span>
+                <span className="inline-flex items-center gap-1 font-medium">
+                  <Lock size={12} className="text-accent-ink" />
+                  Encrypt with password
+                </span>
+                <span className="block text-[11px] text-ink-faint">
+                  Optional AES-256-GCM encryption for sharing packs over
+                  untrusted channels.
+                </span>
+              </span>
+            </label>
+
+            {encryptWithPassword && (
+              <PasswordEntryFields
+                password={password}
+                confirm={confirmPassword}
+                reveal={revealPassword}
+                onPasswordChange={setPassword}
+                onConfirmChange={setConfirmPassword}
+                onToggleReveal={() => setRevealPassword((r) => !r)}
+                onSubmit={() => void handleExport()}
+                autoFocus
+                artifactNoun="pack"
+              />
+            )}
+          </div>
+
           <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-faint">
             <ShieldCheck
               size={13}
@@ -310,7 +461,7 @@ export default function ShareExportDialog({
           <button
             type="button"
             onClick={() => void handleExport()}
-            disabled={selectedIds.length === 0 || exporting}
+            disabled={orderedSelected.length === 0 || !passwordReady || exporting}
             className="flex items-center gap-1.5 rounded bg-accent/90 px-3 py-1.5 text-xs font-medium text-accent-on transition-colors enabled:hover:bg-accent-bright disabled:cursor-not-allowed disabled:opacity-40 cursor-default"
           >
             {exporting ? (
@@ -318,7 +469,7 @@ export default function ShareExportDialog({
             ) : (
               <Download size={13} />
             )}
-            Export pack…
+            {encryptWithPassword ? "Encrypt & export pack…" : "Export pack…"}
           </button>
         </div>
       </div>

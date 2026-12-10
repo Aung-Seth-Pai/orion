@@ -11,6 +11,7 @@ use rusqlite::params_from_iter;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::crypto;
 use crate::models::Resource;
 use crate::path_portability::{transform_resource_for_export, LocalPathExportMode};
 use crate::platform;
@@ -359,14 +360,14 @@ pub fn build_pack_payload(
     })
 }
 
-/// Builds and serializes a plaintext `.orionpack` JSON payload from `conn`.
-///
-/// COMPROMISE(026): Optional password encryption for `.orionpack` export is
-/// deferred to `issues/027-script-secret-scanner-and-pack-encryption.md`.
+/// Builds and serializes a `.orionpack` JSON payload from `conn`, optionally
+/// encrypting it with the existing AES-256-GCM/Argon2id envelope when
+/// `password` is supplied.
 pub fn build_pack_json(
     conn: &rusqlite::Connection,
     workspace_ids: &[String],
     options: &PackExportOptions,
+    password: Option<&str>,
 ) -> Result<String, String> {
     let pack = build_pack_payload(conn, workspace_ids, options)?;
     let json = serde_json::to_string_pretty(&pack)
@@ -374,18 +375,29 @@ pub fn build_pack_json(
     if json.len() > MAX_PACK_BYTES {
         return Err("Workspace pack exceeds maximum size (32 MB)".into());
     }
-    Ok(json)
+    match password {
+        Some(pw) => {
+            let sealed = crypto::encrypt_backup(&json, pw)?;
+            if sealed.len() > MAX_PACK_ENVELOPE_BYTES {
+                return Err("Encrypted workspace pack exceeds maximum size (48 MB)".into());
+            }
+            Ok(sealed)
+        }
+        None => Ok(json),
+    }
 }
 
-/// Builds the full pack in memory and writes it atomically to `dest`, leaving
-/// any existing file at `dest` untouched if building or writing fails.
+/// Builds the full pack in memory (and encrypts it when `password` is
+/// supplied) and writes it atomically to `dest`, leaving any existing file at
+/// `dest` untouched if building, encryption, or writing fails.
 pub fn write_pack_to_path(
     conn: &rusqlite::Connection,
     dest: &Path,
     workspace_ids: &[String],
     options: &PackExportOptions,
+    password: Option<&str>,
 ) -> Result<String, String> {
-    let json = build_pack_json(conn, workspace_ids, options)?;
+    let json = build_pack_json(conn, workspace_ids, options, password)?;
 
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let tmp_name = format!(".orionpack-tmp-{}", Uuid::new_v4());

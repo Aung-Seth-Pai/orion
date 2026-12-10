@@ -280,6 +280,23 @@ pub fn legacy_data_dir() -> Option<PathBuf> {
     None
 }
 
+/// Current user's home directory, if set in the process environment.
+pub fn current_user_home_dir() -> Option<String> {
+    std::env::var("HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Current OS username, if set in the process environment.
+pub fn current_username() -> Option<String> {
+    std::env::var("USER")
+        .ok()
+        .or_else(|| std::env::var("LOGNAME").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Marks the tray icon as a template image so the system tints it — black on a
 /// light menu bar, white on a dark one. Without this the icon keeps its own
 /// colours and goes nearly invisible in one of the two appearances.

@@ -16,6 +16,8 @@ pub mod models;
 pub mod path_portability;
 /// Workspace pack (`.orionpack`) serialization and safety rules.
 pub mod pack_codec;
+/// Pure pre-export secret scanner for workspace automation scripts.
+pub mod secret_scanner;
 /// Every OS-specific behaviour in the app. See `platform/mod.rs` for the rule
 /// the rest of the crate follows: no other module's production code carries a
 /// `cfg(target_os)`.
@@ -33,7 +35,7 @@ use commands::{
     launch_resource,
     log_timer_session,
     notify_timer_complete, open_log_folder, reindex_all, reorder_resources, reorder_scripts,
-    remove_ai_model, reorder_workspaces, reset_workspace_time, search_all,
+    remove_ai_model, reorder_workspaces, reset_workspace_time, scan_pack_export, search_all,
     set_spotlight_shortcut,
     suggest_resources,
     set_env_var, toggle_autostart, update_resource, update_script, update_setting,
@@ -315,6 +317,7 @@ pub fn run() {
             export_all_data,
             export_backup_to_file,
             export_pack_to_file,
+            scan_pack_export,
             import_data,
             inspect_backup,
             get_platform_info,

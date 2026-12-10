@@ -171,18 +171,19 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 **Not covered by tests:** live native save dialog cancellation, OS autostart registration, live hotkey conflict rollback
 **If it breaks:** backup save/import fails → `commands/backup.rs` or `crypto`; hotkey or autostart fails → `commands/backup.rs` or `tray.rs`
 
-### workspace-packs: path portability, .orionpack codec, and Rust-side pack export
+### workspace-packs: path portability, secret scanning, .orionpack codec, and Rust-side pack export
 
-**Files:** `src-tauri/src/path_portability.rs`, `src-tauri/src/pack_codec.rs`, `src-tauri/src/commands/packs.rs`
+**Files:** `src-tauri/src/path_portability.rs`, `src-tauri/src/secret_scanner.rs`, `src-tauri/src/pack_codec.rs`, `src-tauri/src/commands/packs.rs`
 
 **Contract**
 - builds privacy-safe camelCase `.orionpack` payloads omitting top-level `version`, timer logs, global scripts, browser profiles, and env var values while rejecting legacy v0.6 Restore without touching the DB (`src-tauri/tests/pack_contract.rs::pack_schema_uses_camel_case_omits_version_and_enforces_all_privacy_defaults`, `src-tauri/tests/pack_contract.rs::pack_respects_tasks_scripts_env_keys_and_local_path_modes`, `src-tauri/tests/pack_contract.rs::v06_safety_full_backup_restore_rejects_pack_without_touching_database`)
-- suggests `.orionpack` filenames from workspace selection, exports `export_pack_to_file` with camelCase options, and writes atomically leaving existing files untouched on error (`src-tauri/tests/pack_contract.rs::suggested_pack_filename_slugifies_single_workspace_and_uses_generic_name_for_multi_select`, `src-tauri/tests/pack_contract.rs::write_pack_to_path_writes_valid_pack_and_leaves_existing_file_untouched_on_error`, `src-tauri/tests/commands_contract.rs::export_pack_to_file_command_and_camel_case_options_contract`)
+- suggests `.orionpack` filenames from workspace selection, supports optional AES-256-GCM/Argon2id pack encryption with wrong-password rejection, exports `export_pack_to_file` with camelCase options, and writes atomically leaving existing files untouched on error (`src-tauri/tests/pack_contract.rs::suggested_pack_filename_slugifies_single_workspace_and_uses_generic_name_for_multi_select`, `src-tauri/tests/pack_contract.rs::write_pack_to_path_writes_valid_pack_and_leaves_existing_file_untouched_on_error`, `src-tauri/tests/pack_contract.rs::encrypted_pack_round_trips_with_aes_256_gcm_argon2id_and_rejects_wrong_password`, `src-tauri/tests/commands_contract.rs::export_pack_to_file_command_and_camel_case_options_contract`)
+- scans selected workspace scripts via `scan_pack_export` for home paths, usernames, and exact env var values (>=4 chars) without echoing secrets or altering exported script content (`src-tauri/tests/commands_contract.rs::scan_pack_export_command_and_camel_case_warning_contract`, `src-tauri/tests/pack_contract.rs::scripts_are_exported_verbatim_even_when_triggering_secret_scan_warnings`)
 
 **Side effects:** opens native `.orionpack` save dialog and performs atomic sibling-temp file writes in Rust
-**Depends on:** db, platform · **Used by:** commands-facade
+**Depends on:** db, crypto, platform · **Used by:** commands-facade
 **Not covered by tests:** live native `.orionpack` save dialog interaction on desktop
-**If it breaks:** stub path leaks or unlinked detection → `path_portability.rs`; pack JSON schema or privacy stripping → `pack_codec.rs`; save dialog → `commands/packs.rs`
+**If it breaks:** stub path leaks or unlinked detection → `path_portability.rs`; false/missed secret warnings → `secret_scanner.rs`; pack JSON schema, privacy stripping, or encryption → `pack_codec.rs`; save dialog → `commands/packs.rs`
 
 ### db: SQLite database setup, versioned migrations, and vector extension
 

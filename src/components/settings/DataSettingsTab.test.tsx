@@ -2,8 +2,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../../types";
 
-const { exportPackToFile } = vi.hoisted(() => ({
+const { exportPackToFile, scanPackExport } = vi.hoisted(() => ({
   exportPackToFile: vi.fn(),
+  scanPackExport: vi.fn(),
 }));
 
 vi.mock("../../api/settings", () => ({
@@ -17,6 +18,7 @@ vi.mock("../../api/packs", async () => {
   return {
     ...actual,
     exportPackToFile,
+    scanPackExport,
   };
 });
 
@@ -36,6 +38,7 @@ const WORKSPACES: Workspace[] = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  scanPackExport.mockResolvedValue([]);
 });
 
 describe("DataSettingsTab Personal Backup and Share Workspaces split", () => {

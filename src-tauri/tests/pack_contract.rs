@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use orion_lib::commands::import_data_into_conn;
+use orion_lib::commands::{import_data_into_conn, scan_pack_export_from_conn};
+use orion_lib::crypto;
 use orion_lib::db;
 use orion_lib::pack_codec::{
     build_pack_json, suggested_pack_filename, write_pack_to_path, PackExportOptions, PACK_MARKER,
@@ -77,7 +78,7 @@ fn pack_schema_uses_camel_case_omits_version_and_enforces_all_privacy_defaults()
     assert!(!options.include_tasks);
     assert_eq!(options.local_path_mode, LocalPathExportMode::PortableStubs);
 
-    let json_text = build_pack_json(&conn, &["w1".to_string()], &options)
+    let json_text = build_pack_json(&conn, &["w1".to_string()], &options, None)
         .expect("default plaintext pack export must succeed");
     let parsed: Value = serde_json::from_str(&json_text).unwrap();
 
@@ -191,9 +192,10 @@ fn pack_respects_tasks_scripts_env_keys_and_local_path_modes() {
         include_tasks: true,
         local_path_mode: LocalPathExportMode::FullPaths,
     };
-    let full_json: Value =
-        serde_json::from_str(&build_pack_json(&conn, &["w1".to_string()], &opts_full).unwrap())
-            .unwrap();
+    let full_json: Value = serde_json::from_str(
+        &build_pack_json(&conn, &["w1".to_string()], &opts_full, None).unwrap(),
+    )
+    .unwrap();
     assert!(full_json["automationScripts"].as_array().unwrap().is_empty());
     assert!(full_json["envVarKeys"].as_array().unwrap().is_empty());
 
@@ -218,9 +220,10 @@ fn pack_respects_tasks_scripts_env_keys_and_local_path_modes() {
         include_tasks: false,
         local_path_mode: LocalPathExportMode::Exclude,
     };
-    let web_only: Value =
-        serde_json::from_str(&build_pack_json(&conn, &["w1".to_string()], &opts_exclude).unwrap())
-            .unwrap();
+    let web_only: Value = serde_json::from_str(
+        &build_pack_json(&conn, &["w1".to_string()], &opts_exclude, None).unwrap(),
+    )
+    .unwrap();
     let web_resources = web_only["resources"].as_array().unwrap();
     assert_eq!(web_resources.len(), 1);
     assert_eq!(web_resources[0]["title"], "Chords");
@@ -231,7 +234,7 @@ fn v06_safety_full_backup_restore_rejects_pack_without_touching_database() {
     let src = db::open_in_memory().unwrap();
     seed_multi_workspace_db(&src);
     let pack_json =
-        build_pack_json(&src, &["w1".to_string()], &PackExportOptions::default()).unwrap();
+        build_pack_json(&src, &["w1".to_string()], &PackExportOptions::default(), None).unwrap();
 
     // Seed an independent recipient DB and feed the pack to the legacy Restore parser.
     let mut recipient = db::open_in_memory().unwrap();
@@ -300,27 +303,133 @@ fn write_pack_to_path_writes_valid_pack_and_leaves_existing_file_untouched_on_er
         &out_path,
         &["w1".to_string()],
         &PackExportOptions::default(),
+        None,
     )
     .expect("valid pack write must succeed");
     assert_eq!(PathBuf::from(&returned), out_path);
     let written: Value = serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).unwrap();
     assert_eq!(written["orionExport"], PACK_MARKER);
 
-    // 2. Failing export (empty selection or nonexistent workspace) leaves existing file untouched.
+    // 2. Failing export (empty selection, nonexistent workspace, or bad empty password) leaves existing file untouched.
     let sentinel = r#"{"sentinel":"do-not-overwrite"}"#;
     fs::write(&out_path, sentinel).unwrap();
 
-    assert!(write_pack_to_path(&conn, &out_path, &[], &PackExportOptions::default()).is_err());
+    assert!(write_pack_to_path(&conn, &out_path, &[], &PackExportOptions::default(), None).is_err());
     assert_eq!(fs::read_to_string(&out_path).unwrap(), sentinel);
 
     assert!(write_pack_to_path(
         &conn,
         &out_path,
         &["nonexistent-ws".to_string()],
-        &PackExportOptions::default()
+        &PackExportOptions::default(),
+        None,
+    )
+    .is_err());
+    assert_eq!(fs::read_to_string(&out_path).unwrap(), sentinel);
+
+    assert!(write_pack_to_path(
+        &conn,
+        &out_path,
+        &["w1".to_string()],
+        &PackExportOptions::default(),
+        Some(""),
     )
     .is_err());
     assert_eq!(fs::read_to_string(&out_path).unwrap(), sentinel);
 
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn encrypted_pack_round_trips_with_aes_256_gcm_argon2id_and_rejects_wrong_password() {
+    let conn = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&conn);
+
+    let sealed = build_pack_json(
+        &conn,
+        &["w1".to_string()],
+        &PackExportOptions::default(),
+        Some("correct horse battery staple"),
+    )
+    .expect("encrypted pack export must succeed");
+
+    assert!(crypto::is_encrypted(&sealed));
+    assert!(!sealed.contains("Learn Guitar"));
+    assert!(!sealed.contains("Metronome"));
+
+    let envelope: Value = serde_json::from_str(&sealed).unwrap();
+    assert_eq!(envelope["orionBackup"], "encrypted");
+    assert_eq!(envelope["formatVersion"], 1);
+    assert_eq!(envelope["cipher"], "aes-256-gcm");
+    assert_eq!(envelope["kdf"]["algorithm"], "argon2id");
+
+    // Wrong password must fail cleanly.
+    let err = crypto::decrypt_backup(&sealed, "wrong-password")
+        .expect_err("wrong password must fail decryption");
+    assert!(err.contains("password is wrong"), "{err}");
+
+    // Right password round-trips the exact .orionpack payload.
+    let decrypted = crypto::decrypt_backup(&sealed, "correct horse battery staple")
+        .expect("correct password must decrypt pack");
+    let parsed: Value = serde_json::from_str(&decrypted).unwrap();
+    assert_eq!(parsed["orionExport"], PACK_MARKER);
+    assert_eq!(parsed["packVersion"], PACK_VERSION);
+    assert_eq!(parsed["workspaces"][0]["name"], "Learn Guitar");
+    assert!(!decrypted.contains("super-secret-spotify-token-value"));
+
+    // Disk write with encryption succeeds and leaves destination untouched on bad password.
+    let temp_dir = std::env::temp_dir().join(format!(
+        "orion_pack_encrypted_write_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    let out_path = temp_dir.join("secret.orionpack");
+
+    write_pack_to_path(
+        &conn,
+        &out_path,
+        &["w1".to_string()],
+        &PackExportOptions::default(),
+        Some("pack-secret-pw"),
+    )
+    .expect("encrypted write_pack_to_path must succeed");
+    let on_disk = fs::read_to_string(&out_path).unwrap();
+    assert!(crypto::is_encrypted(&on_disk));
+    let opened = crypto::decrypt_backup(&on_disk, "pack-secret-pw").unwrap();
+    let opened_val: Value = serde_json::from_str(&opened).unwrap();
+    assert_eq!(opened_val["orionExport"], PACK_MARKER);
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn scripts_are_exported_verbatim_even_when_triggering_secret_scan_warnings() {
+    let conn = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&conn);
+
+    let verbatim_body = r#"cd C:\Users\alice\Music && echo "super-secret-spotify-token-value""#;
+    conn.execute(
+        "UPDATE automation_scripts SET script_content = ?1 WHERE id = 's1'",
+        [verbatim_body],
+    )
+    .unwrap();
+
+    let warnings = scan_pack_export_from_conn(
+        &conn,
+        &["w1".to_string()],
+        true,
+        Some(r"C:\Users\alice"),
+        Some("alice"),
+    )
+    .expect("scan_pack_export_from_conn must succeed");
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].script_title, "Metronome");
+    assert_eq!(warnings[0].matches.len(), 3);
+
+    // Exporting still writes the exact original script verbatim.
+    let pack_json =
+        build_pack_json(&conn, &["w1".to_string()], &PackExportOptions::default(), None).unwrap();
+    let parsed: Value = serde_json::from_str(&pack_json).unwrap();
+    assert_eq!(parsed["automationScripts"][0]["scriptContent"], verbatim_body);
 }
