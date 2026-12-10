@@ -43,11 +43,15 @@ fn insert_dummy_vector(conn: &Connection, item_id: &str, item_type: &str) {
 const SAMPLE_LOCAL_FILE_PATH: &str = r"C:\OrionContractTest\Specs #1.pdf";
 #[cfg(target_os = "windows")]
 const EXPECTED_LOCAL_FILE_URL: &str = "file:///C:/OrionContractTest/Specs%20%231.pdf";
+#[cfg(target_os = "windows")]
+const SAMPLE_FOLDER_PATH: &str = r"C:\work\orion";
 
 #[cfg(target_os = "macos")]
 const SAMPLE_LOCAL_FILE_PATH: &str = "/OrionContractTest/Specs #1.pdf";
 #[cfg(target_os = "macos")]
 const EXPECTED_LOCAL_FILE_URL: &str = "file:///OrionContractTest/Specs%20%231.pdf";
+#[cfg(target_os = "macos")]
+const SAMPLE_FOLDER_PATH: &str = "/work/orion";
 
 #[cfg(target_os = "windows")]
 const CROSS_PLATFORM_SCRIPT_TYPE: &str = "zsh";
@@ -625,7 +629,7 @@ fn scoped_keyword_search_ai_status_and_camel_case_contract() {
             "workspaceId": ws.id,
             "type": "folder",
             "title": "Orion Repo",
-            "targetPath": "/work/orion"
+            "targetPath": SAMPLE_FOLDER_PATH
         }))
         .unwrap(),
     )

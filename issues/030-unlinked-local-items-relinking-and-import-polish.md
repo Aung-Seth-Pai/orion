@@ -1,7 +1,7 @@
 # 030: Unlinked local items, native relinking, Spotlight routing, and post-import polish
 
 - **Parent PRD:** `issues/prd.md`
-- **Type:** HITL
+- **Type:** AFK
 - **Blocked by:** `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`
   `issues/028-additive-pack-import-and-restore-guard.md`
 
@@ -51,20 +51,9 @@ Before starting, check `issues/compromises.md` for open entries owned by this is
 - User story 80: As a recipient, I want unlinked items to appear in Spotlight and open their workspace when chosen, so that I can find and fix them from search.
 - User story 81: As an Orion user who restored a Windows backup on macOS (or the reverse), I want items whose paths aren't valid on this OS to show as Unlinked too, so that cross-platform restores get the same clear treatment.
 
-## Human input needed
+## Decisions
 
-**Expectation conflict with `E3` (`preserve`) in `docs/expectations.md`:**
-
-Implementing the remaining **Spotlight search routing** criterion (routing unlinked resources — both portable stubs and cross-OS foreign paths per User Stories 80–81 — to `action: "open_workspace"` targeting `workspace_id` in `commands::search_keyword_in_conn` and semantic hydration) conflicts with an existing pinned test in `src-tauri/tests/commands_contract.rs` (which pins `E3` with decision `preserve`):
-
-- `src-tauri/tests/commands_contract.rs` lines 622–632 create a folder resource with a hardcoded POSIX path (`"targetPath": "/work/orion"`).
-- Lines 704–707 assert that `commands::search_keyword_in_conn(&conn, "/folderRepo")` returns `folder_hits[0].id == folder.id` and `folder_hits[0].action == "launch_resource"`.
-- On Windows, `"/work/orion"` is a foreign-OS (macOS/POSIX) folder path (`platform::windows::is_absolute_native_path("/work/orion") == false`), so Path Portability's unlinked rule classifies it as unlinked. Once `search_keyword_in_conn` routes unlinked resources to `open_workspace` (with `id = workspace_id`), that pinned E3 test fails on Windows.
-- Because `E3` is `preserve` in `docs/expectations.md`, `ralph/expectations.py guard` forbids modifying line 628 of `src-tauri/tests/commands_contract.rs` without human approval.
-
-**Options:**
-1. **(Recommended)** Update `docs/expectations.md` (or approve changing line 628 of `src-tauri/tests/commands_contract.rs`) so `scoped_keyword_search_ai_status_and_camel_case_contract` uses a host-native folder path (e.g., `#[cfg(target_os = "windows")] r"C:\work\orion"`, `#[cfg(target_os = "macos")] "/work/orion"`, matching `SAMPLE_LOCAL_FILE_PATH` at lines 42–50 of the same file), and flip this issue back to `AFK` so the loop can finish Spotlight search routing for both portable stubs and cross-OS paths (and update the inline unit test in `src-tauri/src/commands/search.rs` line 672 similarly for macOS).
-2. Restrict Spotlight `open_workspace` routing in `commands/search.rs` to portable stubs only (`is_portable_stub`), leaving foreign-OS folder paths on `launch_resource` in Spotlight (keeps `commands_contract.rs` untouched, but diverges from User Story 81 and PRD line 327 for Spotlight).
+- **2026-12-10 (E3 search contract test fixture):** Approved updating `scoped_keyword_search_ai_status_and_camel_case_contract` in `src-tauri/tests/commands_contract.rs` to use a host-native `SAMPLE_FOLDER_PATH` (`r"C:\work\orion"` on Windows, `"/work/orion"` on macOS). Spotlight search (`search_keyword_in_conn` and `hydrate_semantic_hit`) must route **both** portable stubs and cross-OS foreign paths to `action = "open_workspace"` with `id = workspace_id` per User Stories 80–81.
 
 ## Progress notes
 
