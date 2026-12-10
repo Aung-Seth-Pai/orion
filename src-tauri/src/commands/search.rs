@@ -104,11 +104,104 @@ pub(super) fn delete_vectors(conn: &rusqlite::Connection, ids: &[String]) -> Res
     Ok(())
 }
 
-/// One row queued for embedding during a backfill.
-struct IndexableItem {
-    id: String,
-    item_type: String,
-    text: String,
+/// One row queued for semantic embedding (backfill or post-import indexing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexableItem {
+    pub id: String,
+    pub item_type: String,
+    pub text: String,
+}
+
+/// Embeds and upserts `items` into `vec_items` using `embed`, skipping individual
+/// failures best-effort. Returns the number of rows indexed.
+pub fn index_items_in_conn_with_embedder<F>(
+    conn: &rusqlite::Connection,
+    items: &[IndexableItem],
+    mut embed: F,
+) -> Result<usize, String>
+where
+    F: FnMut(&str) -> Result<Vec<f32>, String>,
+{
+    let mut indexed = 0usize;
+    for item in items {
+        match embed(&item.text) {
+            Ok(vector) => {
+                let blob = crate::ai::embedding_to_blob(&vector);
+                conn.execute(
+                    "INSERT OR REPLACE INTO vec_items (item_id, item_type, embedding)
+                     VALUES (?1, ?2, ?3)",
+                    params![item.id, item.item_type, blob],
+                )
+                .map_err(|e| format!("failed to write vector for '{}': {e}", item.id))?;
+                indexed += 1;
+            }
+            Err(e) => log::warn!("Skipping '{}' during semantic indexing: {e}", item.id),
+        }
+    }
+    Ok(indexed)
+}
+
+/// Queues a batch of newly imported items for background semantic embedding
+/// when the embedding model is already downloaded, without blocking the caller.
+pub(super) fn spawn_index_items(
+    db: &State<'_, Db>,
+    app: &AppHandle,
+    items: Vec<IndexableItem>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let Ok(dir) = model_root_dir(app) else {
+        return;
+    };
+    let conn = db.0.clone();
+
+    tokio::spawn(async move {
+        if !crate::ai::is_model_downloaded(&dir) {
+            return;
+        }
+
+        let outcome = spawn_blocking(move || {
+            let mut embedded = Vec::with_capacity(items.len());
+            for item in items {
+                match crate::ai::generate_embedding(&dir, &item.text) {
+                    Ok(vector) => embedded.push((
+                        item.id,
+                        item.item_type,
+                        crate::ai::embedding_to_blob(&vector),
+                    )),
+                    Err(e) => log::warn!("Skipping '{}' during background indexing: {e}", item.id),
+                }
+            }
+            if embedded.is_empty() {
+                return Ok::<(), String>(());
+            }
+
+            let mut guard = lock_db(&conn)?;
+            let tx = guard
+                .transaction()
+                .map_err(|e| format!("failed to begin background index transaction: {e}"))?;
+            for (id, item_type, blob) in &embedded {
+                tx.execute(
+                    "INSERT OR REPLACE INTO vec_items (item_id, item_type, embedding)
+                     VALUES (?1, ?2, ?3)",
+                    params![id, item_type, blob],
+                )
+                .map_err(|e| format!("failed to write vector for '{id}': {e}"))?;
+            }
+            tx.commit()
+                .map_err(|e| format!("failed to commit background index: {e}"))?;
+            log::info!("Indexed {} imported item(s) in background", embedded.len());
+            Ok(())
+        })
+        .await;
+
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => log::warn!("Background pack indexing skipped: {e}"),
+            Err(e) => log::warn!("Background pack indexing task failed: {e}"),
+        }
+    });
 }
 
 /// Everything in the database that belongs in the vector index, using the same

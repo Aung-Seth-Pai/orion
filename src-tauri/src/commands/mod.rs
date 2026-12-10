@@ -31,7 +31,7 @@ use crate::platform;
 
 use search::{
     build_like_pattern, delete_vectors, model_root_dir, resource_index_text, spawn_index_item,
-    INDEX_SCRIPT, INDEX_WORKSPACE, MAX_QUERY_CHARS,
+    spawn_index_items, INDEX_SCRIPT, INDEX_WORKSPACE, MAX_QUERY_CHARS,
 };
 
 enum SqlValue {

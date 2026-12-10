@@ -165,6 +165,14 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
                     <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-muted">
                       = {displayValue}
                     </span>
+                    {!v.envValue && (
+                      <span
+                        title="No value set yet"
+                        className="shrink-0 rounded bg-caution/15 px-1.5 py-0.5 text-[10px] font-medium text-caution-ink"
+                      >
+                        Empty
+                      </span>
+                    )}
                     {v.envValue && (
                       <button
                         type="button"

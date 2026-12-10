@@ -1293,3 +1293,73 @@ fn additive_full_backup_import_retains_env_values_and_preserves_existing_values_
         .unwrap();
     assert_eq!(global_script_count, 0);
 }
+
+#[test]
+fn pack_import_collects_and_indexes_imported_workspaces_resources_and_scripts_for_semantic_search() {
+    let src = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&src);
+    let pack_json = build_pack_json(
+        &src,
+        &["w1".to_string()],
+        &PackExportOptions {
+            include_scripts: true,
+            include_env_keys: true,
+            include_tasks: true,
+            local_path_mode: LocalPathExportMode::PortableStubs,
+        },
+        None,
+    )
+    .unwrap();
+
+    let mut recipient = db::open_in_memory().unwrap();
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "w1".to_string(),
+        include: true,
+        conflict_action: ConflictAction::Merge,
+    }];
+
+    let (summary, index_items) =
+        orion_lib::commands::import_workspace_pack_with_index_items_into_conn(
+            &mut recipient,
+            &pack_json,
+            None,
+            &choices,
+        )
+        .expect("pack import with index items must succeed");
+
+    // 1 workspace + 3 resources (web link, folder stub, file stub) + 1 script = 5 indexable items.
+    // Tasks and env vars are never indexed in vec_items.
+    assert_eq!(summary.workspaces_added, 1);
+    assert_eq!(summary.resources_added, 3);
+    assert_eq!(summary.scripts_added, 1);
+    assert_eq!(index_items.len(), 5);
+    assert_eq!(
+        index_items.iter().filter(|i| i.item_type == "workspace").count(),
+        1
+    );
+    assert_eq!(
+        index_items
+            .iter()
+            .filter(|i| i.item_type == "link" || i.item_type == "folder")
+            .count(),
+        3
+    );
+    assert_eq!(
+        index_items.iter().filter(|i| i.item_type == "script").count(),
+        1
+    );
+
+    // Running the semantic indexing pass populates vec_items for every imported workspace, resource, and script.
+    let indexed = orion_lib::commands::index_items_in_conn_with_embedder(
+        &recipient,
+        &index_items,
+        |_text| Ok(vec![0.1f32; orion_lib::ai::EMBEDDING_DIM]),
+    )
+    .expect("indexing imported items must succeed");
+    assert_eq!(indexed, 5);
+
+    let vec_count: i64 = recipient
+        .query_row("SELECT COUNT(*) FROM vec_items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(vec_count, 5);
+}

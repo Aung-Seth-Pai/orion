@@ -229,4 +229,38 @@ describe("EnvVarsModal (E10)", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("displays an Empty badge on variables with empty values and removes it when a value is saved", async () => {
+    renderModal();
+
+    const apiKeyItem = (await screen.findByText("API_KEY")).closest("li")!;
+    const emptyItem = screen.getByText("EMPTY_FLAG").closest("li")!;
+
+    expect(within(emptyItem).getByText("Empty")).toBeInTheDocument();
+    expect(within(apiKeyItem).queryByText("Empty")).not.toBeInTheDocument();
+
+    invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "set_env_var") {
+        return Promise.resolve({
+          id: "env-3",
+          workspaceId: args?.workspaceId,
+          envKey: args?.envKey,
+          envValue: args?.envValue,
+        });
+      }
+      return Promise.reject(new Error(`Unexpected command: ${cmd}`));
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("NAME"), {
+      target: { value: "EMPTY_FLAG" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("value"), {
+      target: { value: "filled-now" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Set" }));
+
+    await waitFor(() => {
+      expect(within(emptyItem).queryByText("Empty")).not.toBeInTheDocument();
+    });
+  });
 });

@@ -1463,3 +1463,97 @@ fn pack_import_conflict_action_merge_copy_and_full_backup_camel_case_contract() 
     assert_eq!(preview_json["fileKind"], "fullBackup");
     assert_eq!(preview_json["workspaces"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn link_resource_local_path_command_and_camel_case_contract() {
+    let cmd_ptr = commands::link_resource_local_path as *const () as usize;
+    assert_ne!(cmd_ptr, 0);
+
+    // Picker selection chooses folder vs. file picker by resource type.
+    assert_eq!(
+        commands::picker_kind_for_resource_type("folder").unwrap(),
+        commands::LocalPickerKind::Folder
+    );
+    assert_eq!(
+        commands::picker_kind_for_resource_type("link").unwrap(),
+        commands::LocalPickerKind::File
+    );
+    assert!(commands::picker_kind_for_resource_type("widget").is_err());
+
+    let conn = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &conn,
+        serde_json::from_value(json!({ "name": "Relink Hub" })).unwrap(),
+    )
+    .unwrap();
+
+    // Seed unlinked portable stubs (a bare folder stub and a `file:` link stub).
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path, preferred_app, sort_order)
+         VALUES ('stub-folder', ?1, 'folder', 'Project Repo', 'orion', 'default', 0)",
+        params![ws.id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path, preferred_app, sort_order)
+         VALUES ('stub-file', ?1, 'link', 'Specs PDF', 'file:Specs #1.pdf', 'default', 1)",
+        params![ws.id],
+    )
+    .unwrap();
+    assert!(orion_lib::path_portability::is_unlinked_resource("folder", "orion"));
+    assert!(orion_lib::path_portability::is_unlinked_resource("link", "file:Specs #1.pdf"));
+
+    // Cancelling the picker (None) returns Ok(None) and leaves the stub untouched.
+    let cancelled = commands::link_resource_local_path_in_conn(&conn, "stub-folder", None).unwrap();
+    assert!(cancelled.is_none());
+
+    // Unknown resource id returns an error.
+    assert!(commands::link_resource_local_path_in_conn(&conn, "missing-id", None).is_err());
+
+    // Linking a folder stub stores the chosen native path and clears unlinked status.
+    #[cfg(target_os = "windows")]
+    let native_folder = r"C:\OrionContractTest\Projects\orion";
+    #[cfg(target_os = "macos")]
+    let native_folder = "/OrionContractTest/Projects/orion";
+
+    let linked_folder =
+        commands::link_resource_local_path_in_conn(&conn, "stub-folder", Some(native_folder))
+            .unwrap()
+            .expect("linking folder stub must return updated Resource");
+    assert_eq!(linked_folder.target_path, native_folder);
+    assert!(!orion_lib::path_portability::is_unlinked_resource(
+        &linked_folder.resource_type,
+        &linked_folder.target_path
+    ));
+
+    // Linking a file-link stub normalizes the chosen native path to a file:// URL.
+    let linked_file = commands::link_resource_local_path_in_conn(
+        &conn,
+        "stub-file",
+        Some(SAMPLE_LOCAL_FILE_PATH),
+    )
+    .unwrap()
+    .expect("linking file stub must return updated Resource");
+    assert_eq!(linked_file.target_path, EXPECTED_LOCAL_FILE_URL);
+    assert!(!orion_lib::path_portability::is_unlinked_resource(
+        &linked_file.resource_type,
+        &linked_file.target_path
+    ));
+
+    let linked_json = serde_json::to_value(&linked_file).unwrap();
+    assert_json_keys(
+        &linked_json,
+        &[
+            "id",
+            "workspaceId",
+            "type",
+            "title",
+            "targetPath",
+            "preferredApp",
+            "profileName",
+            "sortOrder",
+            "createdAt",
+        ],
+    );
+    assert_eq!(linked_json["targetPath"], EXPECTED_LOCAL_FILE_URL);
+}

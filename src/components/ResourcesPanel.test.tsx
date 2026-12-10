@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Resource, TimerController, Workspace } from "../types";
 import type { PlatformInfo } from "../utils/platform";
@@ -9,6 +9,7 @@ const {
   updateResource,
   deleteResource,
   launchResource,
+  linkResourceLocalPath,
   reorderResources,
   suggestResources,
   findResourceByTarget,
@@ -25,6 +26,7 @@ const {
   updateResource: vi.fn(),
   deleteResource: vi.fn(),
   launchResource: vi.fn(),
+  linkResourceLocalPath: vi.fn(),
   reorderResources: vi.fn(),
   suggestResources: vi.fn(),
   findResourceByTarget: vi.fn(),
@@ -43,6 +45,7 @@ vi.mock("../api/resources", () => ({
   updateResource,
   deleteResource,
   launchResource,
+  linkResourceLocalPath,
   reorderResources,
   suggestResources,
   findResourceByTarget,
@@ -243,5 +246,140 @@ describe("ResourcesPanel browser dropdown and profile field", () => {
     expect(patch.preferredApp).toBe("default");
     // Must omit profileName so the stored DB value is NOT overwritten or deleted.
     expect(patch).not.toHaveProperty("profileName");
+  });
+});
+
+describe("ResourcesPanel unlinked local items and native relinking", () => {
+  it("renders portable stubs and foreign-OS local paths dimmed with an Unlinked badge, tooltip, disabled launch, and Link local path action", async () => {
+    const folderStub: Resource = {
+      id: "res-folder-stub",
+      workspaceId: WORKSPACE.id,
+      type: "folder",
+      title: "Project Repo",
+      targetPath: "orion",
+      preferredApp: "default",
+      profileName: null,
+      sortOrder: 0,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+    const fileStub: Resource = {
+      id: "res-file-stub",
+      workspaceId: WORKSPACE.id,
+      type: "link",
+      title: "Specs PDF",
+      targetPath: "file:Specs.pdf",
+      preferredApp: "default",
+      profileName: null,
+      sortOrder: 1,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+    const foreignFolder: Resource = {
+      id: "res-foreign-folder",
+      workspaceId: WORKSPACE.id,
+      type: "folder",
+      title: "Mac Backup Folder",
+      targetPath: "/Users/alice/code/orion",
+      preferredApp: "default",
+      profileName: null,
+      sortOrder: 2,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+    const webLink: Resource = {
+      id: "res-web",
+      workspaceId: WORKSPACE.id,
+      type: "link",
+      title: "Orion Docs",
+      targetPath: "https://orion.dev/docs",
+      preferredApp: "default",
+      profileName: null,
+      sortOrder: 3,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+
+    getResources.mockResolvedValue([folderStub, fileStub, foreignFolder, webLink]);
+
+    render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+      />
+    );
+
+    const folderRow = (await screen.findByText("Project Repo")).closest("li")!;
+    const fileRow = screen.getByText("Specs PDF").closest("li")!;
+    const foreignRow = screen.getByText("Mac Backup Folder").closest("li")!;
+    const webRow = screen.getByText("Orion Docs").closest("li")!;
+
+    for (const row of [folderRow, fileRow, foreignRow]) {
+      const badge = within(row).getByText("Unlinked");
+      expect(badge).toBeInTheDocument();
+      expect(badge.getAttribute("title")).toBeTruthy();
+      expect(
+        within(row).getByRole("button", { name: /Link local path…/i })
+      ).toBeEnabled();
+    }
+
+    // Folder launch controls (IDE, Terminal, Open) and file Launch button are disabled.
+    expect(within(folderRow).getByRole("button", { name: /^Open$/i })).toBeDisabled();
+    expect(within(fileRow).getByRole("button", { name: /^Launch$/i })).toBeDisabled();
+    expect(within(foreignRow).getByRole("button", { name: /^Open$/i })).toBeDisabled();
+
+    // Normal web link is NOT unlinked and remains launchable.
+    expect(within(webRow).queryByText("Unlinked")).not.toBeInTheDocument();
+    expect(within(webRow).queryByRole("button", { name: /Link local path…/i })).not.toBeInTheDocument();
+    expect(within(webRow).getByRole("button", { name: /^Launch$/i })).toBeEnabled();
+  });
+
+  it("relinks an unlinked item via linkResourceLocalPath and immediately makes it launchable (and handles cancel)", async () => {
+    const fileStub: Resource = {
+      id: "res-file-stub",
+      workspaceId: WORKSPACE.id,
+      type: "link",
+      title: "Specs PDF",
+      targetPath: "file:Specs.pdf",
+      preferredApp: "default",
+      profileName: null,
+      sortOrder: 0,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+
+    getResources.mockResolvedValue([fileStub]);
+    // First click: user cancels picker -> null.
+    linkResourceLocalPath.mockResolvedValueOnce(null);
+    // Second click: user picks a local file -> normalized file:// URL returned.
+    linkResourceLocalPath.mockResolvedValueOnce({
+      ...fileStub,
+      targetPath: "file:///C:/Users/bob/Docs/Specs.pdf",
+    });
+
+    render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+      />
+    );
+
+    const row = (await screen.findByText("Specs PDF")).closest("li")!;
+    fireEvent.click(within(row).getByRole("button", { name: /Link local path…/i }));
+
+    await waitFor(() => {
+      expect(linkResourceLocalPath).toHaveBeenCalledWith("res-file-stub");
+    });
+    // Still unlinked after cancel.
+    expect(within(row).getByText("Unlinked")).toBeInTheDocument();
+
+    // Relink succeeds -> immediately clears Unlinked badge and enables Launch.
+    fireEvent.click(within(row).getByRole("button", { name: /Link local path…/i }));
+
+    await waitFor(() => {
+      expect(within(row).queryByText("Unlinked")).not.toBeInTheDocument();
+    });
+    expect(within(row).queryByRole("button", { name: /Link local path…/i })).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: /^Launch$/i })).toBeEnabled();
+    expect(within(row).getByText("C:\\Users\\bob\\Docs\\Specs.pdf")).toBeInTheDocument();
   });
 });

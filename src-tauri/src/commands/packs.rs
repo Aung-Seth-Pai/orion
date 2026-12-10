@@ -11,7 +11,7 @@ use tokio::task::spawn_blocking;
 use crate::db::Db;
 use crate::import_planner::{
     apply_import_plan, build_preview, load_recipient_snapshot, plan_import, ImportPackInput,
-    PackFileKind, PackImportSummary, PackPreview, WorkspaceImportChoice,
+    ImportPlan, PackFileKind, PackImportSummary, PackPreview, WorkspaceImportChoice,
 };
 use crate::pack_codec::{
     classify_file, normalize_workspace_ids, suggested_pack_filename, write_pack_to_path,
@@ -22,7 +22,9 @@ use crate::secret_scanner::{
     scan_scripts, ScanEnvVarInput, ScanScriptInput, ScriptSecretWarning,
 };
 
-use super::lock_db;
+use super::{
+    lock_db, resource_index_text, spawn_index_items, IndexableItem, INDEX_SCRIPT, INDEX_WORKSPACE,
+};
 
 fn sql_placeholders(count: usize) -> String {
     (1..=count)
@@ -235,6 +237,62 @@ pub async fn preview_workspace_pack(
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
+/// Collects every newly inserted workspace, resource, and script from `plan`
+/// using the exact same index text as individual CRUD commands.
+pub fn collect_import_plan_index_items(plan: &ImportPlan) -> Vec<IndexableItem> {
+    let mut items =
+        Vec::with_capacity(plan.workspaces.len() + plan.resources.len() + plan.scripts.len());
+
+    for w in &plan.workspaces {
+        items.push(IndexableItem {
+            id: w.id.clone(),
+            item_type: INDEX_WORKSPACE.to_string(),
+            text: w.name.clone(),
+        });
+    }
+    for r in &plan.resources {
+        items.push(IndexableItem {
+            id: r.id.clone(),
+            item_type: r.resource_type.clone(),
+            text: resource_index_text(&r.title, &r.target_path),
+        });
+    }
+    for s in &plan.scripts {
+        items.push(IndexableItem {
+            id: s.id.clone(),
+            item_type: INDEX_SCRIPT.to_string(),
+            text: s.title.clone(),
+        });
+    }
+
+    items
+}
+
+/// Connection-level core behind [`import_workspace_pack`] returning both the
+/// summary and the newly imported items queued for background semantic indexing.
+pub fn import_workspace_pack_with_index_items_into_conn(
+    conn: &mut rusqlite::Connection,
+    text: &str,
+    password: Option<&str>,
+    choices: &[WorkspaceImportChoice],
+) -> Result<(PackImportSummary, Vec<IndexableItem>), String> {
+    let input = match classify_file(text, password)? {
+        ClassifiedFile::EncryptedNeedsPassword => {
+            return Err(
+                "This workspace pack is encrypted. Enter the password it was exported with.".into(),
+            );
+        }
+        ClassifiedFile::WorkspacePack(pack) => ImportPackInput::from_workspace_pack(pack),
+        ClassifiedFile::FullBackup(payload) => ImportPackInput::from_backup_payload(payload),
+    };
+
+    let snapshot = load_recipient_snapshot(conn)?;
+    let plan = plan_import(&input, &snapshot, choices);
+    let summary = apply_import_plan(conn, &plan)?;
+    let index_items = collect_import_plan_index_items(&plan);
+    Ok((summary, index_items))
+}
+
 /// Connection-level core behind [`import_workspace_pack`].
 pub fn import_workspace_pack_into_conn(
     conn: &mut rusqlite::Connection,
@@ -242,42 +300,34 @@ pub fn import_workspace_pack_into_conn(
     password: Option<&str>,
     choices: &[WorkspaceImportChoice],
 ) -> Result<PackImportSummary, String> {
-    match classify_file(text, password)? {
-        ClassifiedFile::EncryptedNeedsPassword => {
-            Err("This workspace pack is encrypted. Enter the password it was exported with.".into())
-        }
-        ClassifiedFile::WorkspacePack(pack) => {
-            let snapshot = load_recipient_snapshot(conn)?;
-            let input = ImportPackInput::from_workspace_pack(pack);
-            let plan = plan_import(&input, &snapshot, choices);
-            apply_import_plan(conn, &plan)
-        }
-        ClassifiedFile::FullBackup(payload) => {
-            let snapshot = load_recipient_snapshot(conn)?;
-            let input = ImportPackInput::from_backup_payload(payload);
-            let plan = plan_import(&input, &snapshot, choices);
-            apply_import_plan(conn, &plan)
-        }
-    }
+    import_workspace_pack_with_index_items_into_conn(conn, text, password, choices)
+        .map(|(summary, _)| summary)
 }
 
-/// Plans and atomically applies an additive workspace pack import.
-///
-/// COMPROMISE(028): Background semantic search indexing for newly imported
-/// workspaces, resources, and scripts is deferred to
-/// `issues/030-unlinked-local-items-relinking-and-import-polish.md`.
+/// Plans and atomically applies an additive workspace pack import, then queues
+/// newly imported workspaces, resources, and scripts for background semantic
+/// embedding when semantic search is enabled without blocking the response.
 #[tauri::command]
 pub async fn import_workspace_pack(
+    app: AppHandle,
     db: State<'_, Db>,
     text: String,
     password: Option<String>,
     choices: Vec<WorkspaceImportChoice>,
 ) -> Result<PackImportSummary, String> {
     let conn = db.0.clone();
-    spawn_blocking(move || {
+    let (summary, index_items) = spawn_blocking(move || {
         let mut guard = lock_db(&conn)?;
-        import_workspace_pack_into_conn(&mut guard, &text, password.as_deref(), &choices)
+        import_workspace_pack_with_index_items_into_conn(
+            &mut guard,
+            &text,
+            password.as_deref(),
+            &choices,
+        )
     })
     .await
-    .map_err(|e| format!("background task failed: {e}"))?
+    .map_err(|e| format!("background task failed: {e}"))??;
+
+    spawn_index_items(&db, &app, index_items);
+    Ok(summary)
 }

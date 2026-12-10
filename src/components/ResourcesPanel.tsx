@@ -5,6 +5,7 @@ import {
   Folder,
   Globe,
   Hourglass,
+  Link2,
   Loader2,
   Pencil,
   Plus,
@@ -21,6 +22,7 @@ import {
   getResources,
   findResourceByTarget,
   launchResource,
+  linkResourceLocalPath,
   reorderResources,
   suggestResources,
   updateResource,
@@ -44,7 +46,7 @@ import {
   normalizeDefaultBrowser,
   platform,
 } from "../utils/platform";
-import { displayTarget } from "../utils/paths";
+import { displayTarget, isUnlinkedResource, unlinkedReason } from "../utils/paths";
 import ResourceSuggestions from "./ResourceSuggestions";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Code, Terminal } from "lucide-react";
@@ -106,6 +108,7 @@ export default function ResourcesPanel({
   const [resources, setResources] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [linkingId, setLinkingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [totalSeconds, setTotalSeconds] = useState<number | null>(null);
   const [resettingTime, setResettingTime] = useState(false);
@@ -354,6 +357,26 @@ export default function ResourcesPanel({
     }
   }
 
+  // COMPROMISE(030): Real-desktop verification of the native folder/file picker
+  // for relinking unlinked items is deferred to
+  // issues/031-real-desktop-qa-walkthrough-v070.md.
+  async function handleLinkLocalPath(id: string) {
+    onError(null);
+    setLinkingId(id);
+    try {
+      const updated = await linkResourceLocalPath(id);
+      if (updated) {
+        setResources((prev) =>
+          prev.map((r) => (r.id === updated.id ? updated : r))
+        );
+      }
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setLinkingId(null);
+    }
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -567,13 +590,18 @@ export default function ResourcesPanel({
           </div>
         ) : (
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-            {resources.map((res) => (
+            {resources.map((res) => {
+              const unlinked = isUnlinkedResource(res.type, res.targetPath);
+              const unlinkedTip = unlinked
+                ? (unlinkedReason(res.type, res.targetPath) ?? undefined)
+                : undefined;
+              return (
               <li
                 key={res.id}
                 {...dragProps(res.id)}
-                className={`group relative flex flex-col rounded-lg border bg-surface/70 transition-colors ${
-                  draggingId === res.id ? "opacity-40" : ""
-                } ${
+                className={`group relative flex flex-col rounded-lg border transition-colors ${
+                  unlinked ? "bg-surface/45" : "bg-surface/70"
+                } ${draggingId === res.id ? "opacity-40" : ""} ${
                   overId === res.id
                     ? "border-accent/70"
                     : "border-rule hover:border-rule-strong"
@@ -604,7 +632,7 @@ export default function ResourcesPanel({
                     so a click never has to choose between the two. */}
                 <div
                   onClick={() => void handleCopy(res)}
-                  title="Click to copy"
+                  title={unlinkedTip ?? "Click to copy"}
                   className="flex min-w-0 cursor-default items-start gap-2.5 p-3 pr-14"
                 >
                   <span
@@ -612,14 +640,28 @@ export default function ResourcesPanel({
                       res.type === "link"
                         ? "bg-accent/15 text-accent-ink"
                         : "bg-positive/15 text-positive-ink"
-                    }`}
+                    } ${unlinked ? "opacity-50" : ""}`}
                   >
                     {res.type === "link" ? <Globe size={14} /> : <Folder size={14} />}
                   </span>
                   <div className="min-w-0">
-                    <p className="truncate text-[13px] font-medium text-ink">
-                      {res.title}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p
+                        className={`truncate text-[13px] font-medium ${
+                          unlinked ? "text-ink-muted" : "text-ink"
+                        }`}
+                      >
+                        {res.title}
+                      </p>
+                      {unlinked && (
+                        <span
+                          title={unlinkedTip}
+                          className="shrink-0 rounded bg-caution/15 px-1.5 py-0.5 text-[10px] font-medium text-caution-ink"
+                        >
+                          Unlinked
+                        </span>
+                      )}
+                    </div>
                     <p className="truncate text-[11px] text-ink-faint">
                       {copiedId === res.id ? (
                         <span className="text-positive-ink">Copied to clipboard</span>
@@ -638,27 +680,46 @@ export default function ResourcesPanel({
                   </div>
                 </div>
 
+                {unlinked && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLinkLocalPath(res.id)}
+                    disabled={linkingId === res.id}
+                    className="mx-2 mb-1.5 flex items-center justify-center gap-1.5 rounded border border-caution/40 bg-caution/10 px-2 py-1.5 text-xs font-medium text-caution-ink transition-colors enabled:hover:border-caution/70 enabled:hover:bg-caution/20 disabled:opacity-50 cursor-default"
+                  >
+                    {linkingId === res.id ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Link2 size={12} />
+                    )}
+                    Link local path…
+                  </button>
+                )}
+
                 {res.type === "folder" ? (
                   <div className="m-2 mt-0 flex items-center gap-1.5">
                     <button
                       onClick={() => void handleLaunch(res.id, "ide")}
-                      disabled={launchingId === res.id}
-                      title="Open in custom IDE"
+                      disabled={launchingId === res.id || unlinked}
+                      aria-label="Open in custom IDE"
+                      title={unlinkedTip ?? "Open in custom IDE"}
                       className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-info-ink/60 enabled:hover:text-info-ink disabled:opacity-50 cursor-default"
                     >
                       <Code size={13} />
                     </button>
                     <button
                       onClick={() => void handleLaunch(res.id, "terminal")}
-                      disabled={launchingId === res.id}
-                      title={`Open in ${platform().terminalLabel}`}
+                      disabled={launchingId === res.id || unlinked}
+                      aria-label={`Open in ${platform().terminalLabel}`}
+                      title={unlinkedTip ?? `Open in ${platform().terminalLabel}`}
                       className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-positive/60 enabled:hover:text-positive-ink disabled:opacity-50 cursor-default"
                     >
                       <Terminal size={13} />
                     </button>
                     <button
                       onClick={() => void handleLaunch(res.id)}
-                      disabled={launchingId === res.id}
+                      disabled={launchingId === res.id || unlinked}
+                      title={unlinkedTip}
                       className="flex flex-1 items-center justify-center gap-1.5 rounded border border-accent/30 bg-accent/10 px-2 py-1.5 text-xs font-medium text-accent-ink transition-colors enabled:hover:border-accent/60 enabled:hover:bg-accent/20 enabled:hover:text-accent-bright disabled:opacity-50 cursor-default"
                     >
                       {launchingId === res.id ? (
@@ -672,7 +733,8 @@ export default function ResourcesPanel({
                 ) : (
                   <button
                     onClick={() => void handleLaunch(res.id)}
-                    disabled={launchingId === res.id}
+                    disabled={launchingId === res.id || unlinked}
+                    title={unlinkedTip}
                     className="m-2 mt-0 flex items-center justify-center gap-1.5 rounded border border-accent/30 bg-accent/10 px-2 py-1.5 text-xs font-medium text-accent-ink transition-colors enabled:hover:border-accent/60 enabled:hover:bg-accent/20 enabled:hover:text-accent-bright disabled:opacity-50 cursor-default"
                   >
                     {launchingId === res.id ? (
@@ -684,7 +746,8 @@ export default function ResourcesPanel({
                   </button>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
 

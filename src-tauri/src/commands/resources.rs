@@ -7,7 +7,8 @@ use std::sync::Mutex;
 
 use rusqlite::{params, params_from_iter};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tokio::task::spawn_blocking;
 
 use crate::browser_resolver::{
@@ -648,6 +649,143 @@ pub fn delete_resource_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<
     Ok(rows > 0)
 }
 
+/// Which native OS picker to open when relinking an unlinked resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalPickerKind {
+    Folder,
+    File,
+}
+
+/// Maps a stored resource type to the native picker used for relinking.
+pub fn picker_kind_for_resource_type(resource_type: &str) -> Result<LocalPickerKind, String> {
+    match resource_type.trim().to_ascii_lowercase().as_str() {
+        "folder" => Ok(LocalPickerKind::Folder),
+        "link" => Ok(LocalPickerKind::File),
+        other => Err(format!(
+            "Invalid resource type '{other}' (expected 'link' or 'folder')"
+        )),
+    }
+}
+
+/// Connection-level core behind [`link_resource_local_path`]: verifies the
+/// resource exists, returns `Ok(None)` without mutating on cancel, or applies
+/// `chosen_path` through [`update_resource_in_conn`] so local file paths are
+/// normalized to `file://` URLs and validated consistently.
+pub fn link_resource_local_path_in_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+    chosen_path: Option<&str>,
+) -> Result<Option<Resource>, String> {
+    let resource_type: String = conn
+        .query_row(
+            "SELECT type FROM resources WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .map_err(|_| format!("Resource '{id}' not found"))?;
+    let _ = picker_kind_for_resource_type(&resource_type)?;
+
+    let Some(path) = chosen_path else {
+        return Ok(None);
+    };
+
+    let updated = update_resource_in_conn(
+        conn,
+        id,
+        ResourcePatch {
+            title: None,
+            target_path: Some(path.to_string()),
+            resource_type: None,
+            preferred_app: None,
+            profile_name: None,
+        },
+    )?;
+    Ok(Some(updated))
+}
+
+/// Opens the native folder or file picker (chosen by resource type) parented to
+/// the main window, normalizes the chosen path through the existing resource
+/// update path, and returns the updated resource (or `None` if cancelled).
+///
+/// COMPROMISE(030): Real-desktop verification of the native folder/file picker
+/// for relinking unlinked items is deferred to
+/// `issues/031-real-desktop-qa-walkthrough-v070.md`.
+#[tauri::command]
+pub async fn link_resource_local_path(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<Option<Resource>, String> {
+    let picker_kind = {
+        let conn = db.0.clone();
+        let lookup_id = id.clone();
+        spawn_blocking(move || {
+            let guard = lock_db(&conn)?;
+            let resource_type: String = guard
+                .query_row(
+                    "SELECT type FROM resources WHERE id = ?1",
+                    params![lookup_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| format!("Resource '{lookup_id}' not found"))?;
+            picker_kind_for_resource_type(&resource_type)
+        })
+        .await
+        .map_err(|e| format!("background task failed: {e}"))??
+    };
+
+    let chosen = {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut builder = app.dialog().file();
+        if let Some(main_window) = app.get_webview_window("main") {
+            builder = builder.set_parent(&main_window);
+        }
+        match picker_kind {
+            LocalPickerKind::Folder => {
+                builder.pick_folder(move |path| {
+                    let _ = tx.send(path);
+                });
+            }
+            LocalPickerKind::File => {
+                builder.pick_file(move |path| {
+                    let _ = tx.send(path);
+                });
+            }
+        }
+        rx.await
+            .map_err(|_| "picker dialog closed unexpectedly".to_string())?
+    };
+
+    let Some(file_path) = chosen else {
+        return Ok(None);
+    };
+    let native_path = file_path
+        .into_path()
+        .map_err(|e| format!("invalid local path: {e}"))?
+        .to_string_lossy()
+        .into_owned();
+
+    let conn = db.0.clone();
+    let updated = spawn_blocking(move || {
+        let guard = lock_db(&conn)?;
+        link_resource_local_path_in_conn(&guard, &id, Some(&native_path))
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))??;
+
+    if let Some(ref resource) = updated {
+        spawn_index_item(
+            &db,
+            &app,
+            resource.id.clone(),
+            &resource.resource_type,
+            resource_index_text(&resource.title, &resource.target_path),
+        );
+    }
+
+    Ok(updated)
+}
+
 #[tauri::command]
 pub async fn delete_resource(db: State<'_, Db>, id: String) -> Result<bool, String> {
     let conn = db.0.clone();
@@ -828,6 +966,13 @@ pub async fn launch_resource(
         target.resource_type,
         action_override
     );
+
+    if crate::path_portability::is_unlinked_resource(&target.resource_type, &target.target_path) {
+        return Err(
+            "This local item is unlinked on this OS. Use \"Link local path…\" to attach it first."
+                .into(),
+        );
+    }
 
     match target.resource_type.as_str() {
         "folder" => {

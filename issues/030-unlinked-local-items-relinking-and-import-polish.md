@@ -1,7 +1,7 @@
 # 030: Unlinked local items, native relinking, Spotlight routing, and post-import polish
 
 - **Parent PRD:** `issues/prd.md`
-- **Type:** AFK
+- **Type:** HITL
 - **Blocked by:** `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`
   `issues/028-additive-pack-import-and-restore-guard.md`
 
@@ -20,13 +20,13 @@ See `issues/prd.md` sections **User Stories (74–81)**, **Implementation Decisi
 
 ## Acceptance criteria
 
-- [ ] Unlinked resources (portable stubs and foreign-OS local paths from cross-OS restores) render dimmed in `ResourcesPanel` with an "Unlinked" badge, explanatory tooltip, launch disabled, and a "Link local path…" action
-- [ ] `link_resource_local_path` IPC command is registered with camelCase JSON, pinned in `commands_contract.rs` (all 44 existing contracts unchanged), chooses folder vs. file picker by resource type, normalizes via the existing update path, and returns the updated resource or none on cancel
+- [x] Unlinked resources (portable stubs and foreign-OS local paths from cross-OS restores) render dimmed in `ResourcesPanel` with an "Unlinked" badge, explanatory tooltip, launch disabled, and a "Link local path…" action
+- [x] `link_resource_local_path` IPC command is registered with camelCase JSON, pinned in `commands_contract.rs` (all 44 existing contracts unchanged), chooses folder vs. file picker by resource type, normalizes via the existing update path, and returns the updated resource or none on cancel
 - [ ] Keyword and semantic search return the `open_workspace` action (targeting the resource's workspace) for unlinked resources instead of `launch_resource`, verified in contract tests
-- [ ] Successful pack import with semantic search enabled queues imported workspaces, resources, and scripts for background embedding without blocking the import response
-- [ ] `EnvVarsModal` displays an "Empty" badge on env var keys whose value is empty
+- [x] Successful pack import with semantic search enabled queues imported workspaces, resources, and scripts for background embedding without blocking the import response
+- [x] `EnvVarsModal` displays an "Empty" badge on env var keys whose value is empty
 - [ ] Rust contract/unit tests and Vitest/RTL frontend tests cover unlinked rendering, relink action, search routing, background indexing trigger, and the Empty badge
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(030)` in the code wherever it lives in code
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(030)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -36,7 +36,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Background semantic search indexing for imported items and "Empty" badge in Env Vars editor → background indexing queued after pack import and Empty badge shown in EnvVarsModal (from `issues/028-additive-pack-import-and-restore-guard.md`)
+- [x] [skipped] Background semantic search indexing for imported items and "Empty" badge in Env Vars editor → background indexing queued after pack import and Empty badge shown in EnvVarsModal (from `issues/028-additive-pack-import-and-restore-guard.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 
@@ -50,3 +50,30 @@ Before starting, check `issues/compromises.md` for open entries owned by this is
 - User story 79: As a recipient who links a path, I want the item to become a normal launchable resource immediately, so that relinking feels finished.
 - User story 80: As a recipient, I want unlinked items to appear in Spotlight and open their workspace when chosen, so that I can find and fix them from search.
 - User story 81: As an Orion user who restored a Windows backup on macOS (or the reverse), I want items whose paths aren't valid on this OS to show as Unlinked too, so that cross-platform restores get the same clear treatment.
+
+## Human input needed
+
+**Expectation conflict with `E3` (`preserve`) in `docs/expectations.md`:**
+
+Implementing the remaining **Spotlight search routing** criterion (routing unlinked resources — both portable stubs and cross-OS foreign paths per User Stories 80–81 — to `action: "open_workspace"` targeting `workspace_id` in `commands::search_keyword_in_conn` and semantic hydration) conflicts with an existing pinned test in `src-tauri/tests/commands_contract.rs` (which pins `E3` with decision `preserve`):
+
+- `src-tauri/tests/commands_contract.rs` lines 622–632 create a folder resource with a hardcoded POSIX path (`"targetPath": "/work/orion"`).
+- Lines 704–707 assert that `commands::search_keyword_in_conn(&conn, "/folderRepo")` returns `folder_hits[0].id == folder.id` and `folder_hits[0].action == "launch_resource"`.
+- On Windows, `"/work/orion"` is a foreign-OS (macOS/POSIX) folder path (`platform::windows::is_absolute_native_path("/work/orion") == false`), so Path Portability's unlinked rule classifies it as unlinked. Once `search_keyword_in_conn` routes unlinked resources to `open_workspace` (with `id = workspace_id`), that pinned E3 test fails on Windows.
+- Because `E3` is `preserve` in `docs/expectations.md`, `ralph/expectations.py guard` forbids modifying line 628 of `src-tauri/tests/commands_contract.rs` without human approval.
+
+**Options:**
+1. **(Recommended)** Update `docs/expectations.md` (or approve changing line 628 of `src-tauri/tests/commands_contract.rs`) so `scoped_keyword_search_ai_status_and_camel_case_contract` uses a host-native folder path (e.g., `#[cfg(target_os = "windows")] r"C:\work\orion"`, `#[cfg(target_os = "macos")] "/work/orion"`, matching `SAMPLE_LOCAL_FILE_PATH` at lines 42–50 of the same file), and flip this issue back to `AFK` so the loop can finish Spotlight search routing for both portable stubs and cross-OS paths (and update the inline unit test in `src-tauri/src/commands/search.rs` line 672 similarly for macOS).
+2. Restrict Spotlight `open_workspace` routing in `commands/search.rs` to portable stubs only (`is_portable_stub`), leaving foreign-OS folder paths on `launch_resource` in Spotlight (keeps `commands_contract.rs` untouched, but diverges from User Story 81 and PRD line 327 for Spotlight).
+
+## Progress notes
+
+**Completed in this iteration:**
+- Added `isUnlinkedResource` and `unlinkedReason` in `src/utils/paths.ts` (matching Rust `path_portability::is_unlinked_resource` for Windows and macOS), with unit tests in `src/utils/paths.test.ts`.
+- Updated `src/components/ResourcesPanel.tsx` to render unlinked portable stubs and foreign-OS local paths dimmed with an `"Unlinked"` badge, explanatory tooltip, disabled launch buttons (IDE, Terminal, Open, Launch), and a `"Link local path…"` action button calling `linkResourceLocalPath`, with Vitest/RTL tests in `src/components/ResourcesPanel.test.tsx`.
+- Implemented `link_resource_local_path` (plus `link_resource_local_path_in_conn` and `picker_kind_for_resource_type`) in `src-tauri/src/commands/resources.rs`, registered it in `src-tauri/src/lib.rs`, added an unlinked guard to `launch_resource`, wrapped it in `src/api/resources.ts`, added `COMPROMISE(030)` markers for real-desktop picker verification, and appended the camelCase contract test to `src-tauri/tests/commands_contract.rs`.
+- Implemented post-import background semantic indexing (`IndexableItem`, `index_items_in_conn_with_embedder`, `spawn_index_items` in `src-tauri/src/commands/search.rs`; `collect_import_plan_index_items`, `import_workspace_pack_with_index_items_into_conn`, and non-blocking `spawn_index_items` call in `src-tauri/src/commands/packs.rs`), with contract test in `src-tauri/tests/pack_contract.rs`.
+- Added the `"Empty"` badge for empty-valued variables in `src/components/EnvVarsModal.tsx`, appended a test to `src/components/__tests__/EnvVarsModal.test.tsx`, removed the resolved `COMPROMISE(028)` marker from `commands/packs.rs`, and marked the `028 -> 030` row resolved in `issues/compromises.md`.
+
+**Remaining after human decision:**
+- Wire Spotlight search routing in `src-tauri/src/commands/search.rs` (both `search_keyword_in_conn` and `hydrate_semantic_hit`) so unlinked resources return `action = "open_workspace"` with `id = workspace_id`, add contract/unit tests covering both keyword and semantic search routing for unlinked resources, and finish ticking the remaining two acceptance criteria before moving `030` to `issues/done/`.
