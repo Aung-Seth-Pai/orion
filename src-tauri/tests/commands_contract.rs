@@ -1285,3 +1285,137 @@ fn scan_pack_export_command_and_camel_case_warning_contract() {
     assert_eq!(matches[2]["kind"], "envValue");
     assert_eq!(matches[2]["envKey"], "API_SECRET");
 }
+
+
+#[test]
+fn preview_and_import_workspace_pack_commands_and_camel_case_contract() {
+    let preview_ptr = commands::preview_workspace_pack as *const () as usize;
+    let import_ptr = commands::import_workspace_pack as *const () as usize;
+    assert_ne!(preview_ptr, 0);
+    assert_ne!(import_ptr, 0);
+
+    let src = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &src,
+        serde_json::from_value(json!({ "name": "Shared Kit", "color": "#38bdf8" })).unwrap(),
+    )
+    .unwrap();
+    commands::create_resource_in_conn(
+        &src,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "link",
+            "title": "Docs",
+            "targetPath": "https://example.com/docs"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    commands::create_script_in_conn(
+        &src,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "title": "Setup",
+            "scriptType": "python",
+            "scriptContent": "print('setup')"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    commands::set_env_var_in_conn(&src, &ws.id, "KIT_KEY", "secret-val").unwrap();
+
+    let pack_json = orion_lib::pack_codec::build_pack_json(
+        &src,
+        std::slice::from_ref(&ws.id),
+        &orion_lib::pack_codec::PackExportOptions::default(),
+        None,
+    )
+    .unwrap();
+
+    let mut dst = db::open_in_memory().unwrap();
+    let preview = commands::preview_workspace_pack_from_conn(&dst, &pack_json, None).unwrap();
+    let preview_json = serde_json::to_value(&preview).unwrap();
+    assert_json_keys(
+        &preview_json,
+        &[
+            "status",
+            "fileKind",
+            "sourceOs",
+            "exportedAt",
+            "workspaces",
+            "scripts",
+        ],
+    );
+    assert_eq!(preview_json["status"], "ready");
+    assert_eq!(preview_json["fileKind"], "workspacePack");
+
+    let ws_preview = &preview_json["workspaces"].as_array().unwrap()[0];
+    assert_json_keys(
+        ws_preview,
+        &[
+            "packWorkspaceId",
+            "name",
+            "color",
+            "icon",
+            "resourceCount",
+            "scriptCount",
+            "taskCount",
+            "envVarCount",
+            "conflict",
+            "existingWorkspaceId",
+            "existingWorkspaceName",
+        ],
+    );
+
+    let script_preview = &preview_json["scripts"].as_array().unwrap()[0];
+    assert_json_keys(
+        script_preview,
+        &[
+            "workspaceId",
+            "workspaceName",
+            "title",
+            "scriptType",
+            "runnable",
+            "scriptLabel",
+        ],
+    );
+
+    let choice: orion_lib::import_planner::WorkspaceImportChoice = serde_json::from_value(json!({
+        "packWorkspaceId": ws.id,
+        "include": true,
+        "conflictAction": "skip"
+    }))
+    .unwrap();
+
+    let summary =
+        commands::import_workspace_pack_into_conn(&mut dst, &pack_json, None, &[choice]).unwrap();
+    let summary_json = serde_json::to_value(&summary).unwrap();
+    assert_json_keys(
+        &summary_json,
+        &[
+            "workspacesAdded",
+            "workspacesMerged",
+            "workspacesSkipped",
+            "resourcesAdded",
+            "resourcesSkipped",
+            "scriptsAdded",
+            "scriptsSkipped",
+            "tasksAdded",
+            "tasksSkipped",
+            "envVarsAdded",
+            "envVarsSkipped",
+            "envVarsNeedingValues",
+            "skippedItems",
+            "unrunnableScripts",
+            "unrunnableCount",
+            "unrunnableTypes",
+            "firstWorkspaceId",
+        ],
+    );
+    assert_eq!(summary_json["workspacesAdded"], 1);
+    assert_eq!(summary_json["resourcesAdded"], 1);
+    assert_eq!(summary_json["scriptsAdded"], 1);
+    assert_eq!(summary_json["envVarsAdded"], 1);
+    assert_eq!(summary_json["envVarsNeedingValues"], 1);
+    assert!(summary_json["firstWorkspaceId"].as_str().is_some());
+}

@@ -267,7 +267,7 @@ function MainShell() {
   );
   // -------------------------------------------------------------------------
 
-  const loadWorkspaces = useCallback(() => {
+  const loadWorkspaces = useCallback((preferredActiveId?: string | null) => {
     setLoading(true);
     getWorkspaces()
       .then((list) => {
@@ -277,11 +277,17 @@ function MainShell() {
         // look permanent.
         setError(null);
         setWorkspaces(list);
-        setActiveId((current) =>
-          current && list.some((w) => w.id === current)
+        setActiveId((current) => {
+          if (
+            preferredActiveId &&
+            list.some((w) => w.id === preferredActiveId)
+          ) {
+            return preferredActiveId;
+          }
+          return current && list.some((w) => w.id === current)
             ? current
-            : (list[0]?.id ?? null)
-        );
+            : (list[0]?.id ?? null);
+        });
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
@@ -426,6 +432,16 @@ function MainShell() {
     loadWorkspaces();
   }, [loadWorkspaces]);
 
+  const handlePackImported = useCallback(
+    (firstWorkspaceId: string | null) => {
+      loadWorkspaces(firstWorkspaceId);
+      if (firstWorkspaceId) {
+        setSettingsOpen(false);
+      }
+    },
+    [loadWorkspaces]
+  );
+
   const active = workspaces.find((w) => w.id === activeId) ?? null;
 
   // Only the active workspace's pomodoro, and only while it is running. Timers
@@ -476,6 +492,7 @@ function MainShell() {
             <SettingsView
               onError={setError}
               onDataReplaced={handleDataReplaced}
+              onPackImported={handlePackImported}
               workspaces={workspaces}
             />
           ) : active ? (

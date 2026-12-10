@@ -18,9 +18,12 @@ import {
   inspectBackup,
 } from "../../api/settings";
 import type { ImportSummary } from "../../api/settings";
+import { previewWorkspacePack } from "../../api/packs";
+import type { PackImportSummary, PackPreview } from "../../api/packs";
 import type { Workspace } from "../../types";
 import { platform } from "../../utils/platform";
 import ExportPasswordDialog from "../ExportPasswordDialog";
+import ImportPackDialog from "../ImportPackDialog";
 import ShareExportDialog from "../ShareExportDialog";
 
 /**
@@ -48,17 +51,25 @@ function describeUnrunnable(summary: ImportSummary): string {
 interface DataSettingsTabProps {
   onError: (message: string | null) => void;
   onDataReplaced: () => void;
+  onPackImported?: (firstWorkspaceId: string | null) => void;
   workspaces?: Workspace[];
 }
 
 export default function DataSettingsTab({
   onError,
   onDataReplaced,
+  onPackImported,
   workspaces = [],
 }: DataSettingsTabProps) {
   const [exporting, setExporting] = useState(false);
   const [askingExportPassword, setAskingExportPassword] = useState(false);
   const [sharingPack, setSharingPack] = useState(false);
+  const [loadingPackPreview, setLoadingPackPreview] = useState(false);
+  const [pendingPack, setPendingPack] = useState<{
+    fileName: string;
+    fileText: string;
+    preview: PackPreview;
+  } | null>(null);
   const [importing, setImporting] = useState(false);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   // Whether the chosen file needs a password, answered by the backend rather
@@ -71,6 +82,7 @@ export default function DataSettingsTab({
   const [revealImportPassword, setRevealImportPassword] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const packFileInputRef = useRef<HTMLInputElement>(null);
 
   const runExport = useCallback(
     async (password: string | null) => {
@@ -175,6 +187,39 @@ export default function DataSettingsTab({
       setPendingEncrypted(false);
     }
     setPendingFile(file);
+  }
+
+  async function onPackFileChosen(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    onError(null);
+    setStatusMessage(null);
+    setLoadingPackPreview(true);
+    try {
+      const text = await file.text();
+      const preview = await previewWorkspacePack(text);
+      setPendingPack({
+        fileName: file.name,
+        fileText: text,
+        preview,
+      });
+    } catch (err) {
+      onError(String(err));
+    } finally {
+      setLoadingPackPreview(false);
+    }
+  }
+
+  function handlePackImportCompleted(summary: PackImportSummary) {
+    setPendingPack(null);
+    const totalTouched = summary.workspacesAdded + summary.workspacesMerged;
+    setStatusMessage(
+      totalTouched > 0
+        ? `Imported ${totalTouched} ${totalTouched === 1 ? "workspace" : "workspaces"} from shared pack.`
+        : "Shared pack import finished with no new workspaces added."
+    );
+    onPackImported?.(summary.firstWorkspaceId);
   }
 
   return (
@@ -295,17 +340,23 @@ export default function DataSettingsTab({
               <span className="font-mono">.orionpack</span> file alongside your
               existing setup without replacing anything.
             </p>
-            {/*
-              COMPROMISE(026): "Import shared pack…" button is wired as a
-              disabled placeholder until additive import and Import Preview are
-              built in issues/028-additive-pack-import-and-restore-guard.md.
-            */}
+            <input
+              ref={packFileInputRef}
+              type="file"
+              accept=".orionpack,.json,application/json"
+              onChange={(e) => void onPackFileChosen(e)}
+              className="hidden"
+            />
             <button
-              disabled
-              title="Shared pack import is coming next"
-              className="flex items-center gap-1.5 rounded bg-raised-hover px-3 py-1.5 text-xs font-medium text-ink-strong transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+              onClick={() => packFileInputRef.current?.click()}
+              disabled={loadingPackPreview}
+              className="flex items-center gap-1.5 rounded bg-raised-hover px-3 py-1.5 text-xs font-medium text-ink-strong transition-colors enabled:hover:bg-ink-ghost disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Upload size={13} />
+              {loadingPackPreview ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Upload size={13} />
+              )}
               Import shared pack…
             </button>
           </div>
@@ -336,6 +387,17 @@ export default function DataSettingsTab({
             setSharingPack(false);
             setStatusMessage(`Shared pack saved to ${filePath}`);
           }}
+        />
+      )}
+
+      {pendingPack && (
+        <ImportPackDialog
+          fileName={pendingPack.fileName}
+          fileText={pendingPack.fileText}
+          preview={pendingPack.preview}
+          onCancel={() => setPendingPack(null)}
+          onCompleted={handlePackImportCompleted}
+          onError={onError}
         />
       )}
 

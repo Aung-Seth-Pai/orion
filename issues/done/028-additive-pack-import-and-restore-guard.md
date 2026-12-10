@@ -22,13 +22,13 @@ See `issues/prd.md` sections **Solution (Importing a pack)**, **User Stories (29
 
 ## Acceptance criteria
 
-- [ ] Pack Codec classifies plaintext v1/v2 backups, encrypted envelopes, `.orionpack` files, unsupported `packVersion`, malformed JSON, and oversize payloads cleanly
-- [ ] Full-backup Restore refuses a `.orionpack` with a clear message pointing to Import shared pack without modifying the database; v0.6-safety contract test confirms the legacy backup parser rejects packs
-- [ ] Import Planner validates all rows, skips invalid individual rows with reasons, preserves unknown/foreign-OS scripts verbatim (never executing them), mints fresh IDs, appends workspaces at the bottom of the sidebar, and rolls back atomically on forced DB failure
-- [ ] `preview_workspace_pack` and `import_workspace_pack` IPC commands are registered with camelCase JSON and pinned in `commands_contract.rs`
-- [ ] Settings → Data *Import shared pack…* button opens the Import Preview dialog showing workspace checkboxes, conflict flags, expandable scripts-review notice, and post-import summary, then selects the first imported workspace
-- [ ] Rust integration/contract tests and Vitest/RTL frontend tests cover classification, Restore refusal, validation/skipping, atomic rollback, fresh IDs, summary counts, and the Import Preview UI
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(028)` in the code wherever it lives in code
+- [x] Pack Codec classifies plaintext v1/v2 backups, encrypted envelopes, `.orionpack` files, unsupported `packVersion`, malformed JSON, and oversize payloads cleanly
+- [x] Full-backup Restore refuses a `.orionpack` with a clear message pointing to Import shared pack without modifying the database; v0.6-safety contract test confirms the legacy backup parser rejects packs
+- [x] Import Planner validates all rows, skips invalid individual rows with reasons, preserves unknown/foreign-OS scripts verbatim (never executing them), mints fresh IDs, appends workspaces at the bottom of the sidebar, and rolls back atomically on forced DB failure
+- [x] `preview_workspace_pack` and `import_workspace_pack` IPC commands are registered with camelCase JSON and pinned in `commands_contract.rs`
+- [x] Settings → Data *Import shared pack…* button opens the Import Preview dialog showing workspace checkboxes, conflict flags, expandable scripts-review notice, and post-import summary, then selects the first imported workspace
+- [x] Rust integration/contract tests and Vitest/RTL frontend tests cover classification, Restore refusal, validation/skipping, atomic rollback, fresh IDs, summary counts, and the Import Preview UI
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(028)` in the code wherever it lives in code
 
 ## Compromises allowed
 
@@ -41,7 +41,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] *Import shared pack…* button wired as disabled placeholder → active Import shared pack flow opening Import Preview (from `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`)
+- [x] [skipped] *Import shared pack…* button wired as disabled placeholder → active Import shared pack flow opening Import Preview (from `issues/026-share-workspaces-ux-and-plaintext-pack-export.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

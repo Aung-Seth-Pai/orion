@@ -7,6 +7,7 @@ import GeneralSettingsTab from "./settings/GeneralSettingsTab";
 interface SettingsViewProps {
   onError: (message: string | null) => void;
   onDataReplaced: () => void;
+  onPackImported?: (firstWorkspaceId: string | null) => void;
   workspaces?: Workspace[];
 }
 
@@ -20,6 +21,7 @@ const TAB_LABELS: Record<(typeof TABS)[number], string> = {
 export default function SettingsView({
   onError,
   onDataReplaced,
+  onPackImported,
   workspaces = [],
 }: SettingsViewProps) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("general");
@@ -53,6 +55,7 @@ export default function SettingsView({
             <DataSettingsTab
               onError={onError}
               onDataReplaced={onDataReplaced}
+              onPackImported={onPackImported}
               workspaces={workspaces}
             />
           )}

@@ -5,12 +5,17 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
-use orion_lib::commands::{import_data_into_conn, scan_pack_export_from_conn};
+use orion_lib::commands::{
+    export_all_data_from_conn, import_data_into_conn, import_workspace_pack_into_conn,
+    preview_workspace_pack_from_conn, scan_pack_export_from_conn,
+};
 use orion_lib::crypto;
 use orion_lib::db;
+use orion_lib::import_planner::{ConflictAction, PackFileKind, WorkspaceImportChoice};
+use orion_lib::models::BackupPayload;
 use orion_lib::pack_codec::{
-    build_pack_json, suggested_pack_filename, write_pack_to_path, PackExportOptions, PACK_MARKER,
-    PACK_VERSION,
+    build_pack_json, classify_file, suggested_pack_filename, write_pack_to_path, ClassifiedFile,
+    PackExportOptions, MAX_PACK_BYTES, MAX_PACK_ENVELOPE_BYTES, PACK_MARKER, PACK_VERSION,
 };
 use orion_lib::path_portability::LocalPathExportMode;
 use rusqlite::Connection;
@@ -432,4 +437,406 @@ fn scripts_are_exported_verbatim_even_when_triggering_secret_scan_warnings() {
         build_pack_json(&conn, &["w1".to_string()], &PackExportOptions::default(), None).unwrap();
     let parsed: Value = serde_json::from_str(&pack_json).unwrap();
     assert_eq!(parsed["automationScripts"][0]["scriptContent"], verbatim_body);
+}
+
+#[test]
+fn classify_file_distinguishes_packs_backups_encrypted_unsupported_malformed_and_oversize() {
+    let conn = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&conn);
+
+    // 1. Plaintext .orionpack
+    let pack_json =
+        build_pack_json(&conn, &["w1".to_string()], &PackExportOptions::default(), None).unwrap();
+    match classify_file(&pack_json, None).expect("plaintext pack must classify") {
+        ClassifiedFile::WorkspacePack(pack) => {
+            assert_eq!(pack.orion_export, PACK_MARKER);
+            assert_eq!(pack.pack_version, PACK_VERSION);
+            assert_eq!(pack.workspaces.len(), 1);
+            assert_eq!(pack.workspaces[0].name, "Learn Guitar");
+        }
+        other => panic!("expected WorkspacePack, got {other:?}"),
+    }
+
+    // 2. Plaintext v2 full backup
+    let v2_backup = export_all_data_from_conn(&conn, None).unwrap();
+    match classify_file(&v2_backup, None).expect("v2 backup must classify") {
+        ClassifiedFile::FullBackup(payload) => {
+            assert_eq!(payload.version, 2);
+            assert_eq!(payload.workspaces.len(), 2);
+        }
+        other => panic!("expected FullBackup(v2), got {other:?}"),
+    }
+
+    // 3. Plaintext v1 full backup
+    let v1_backup = serde_json::json!({
+        "version": 1,
+        "exportedAt": "2026-01-01 00:00:00",
+        "workspaces": [],
+        "resources": [],
+        "automationScripts": [],
+        "timerLogs": []
+    })
+    .to_string();
+    match classify_file(&v1_backup, None).expect("v1 backup must classify") {
+        ClassifiedFile::FullBackup(payload) => assert_eq!(payload.version, 1),
+        other => panic!("expected FullBackup(v1), got {other:?}"),
+    }
+
+    // 4. Encrypted pack: needs password when omitted, decrypts when supplied, rejects wrong password.
+    let encrypted_pack = build_pack_json(
+        &conn,
+        &["w1".to_string()],
+        &PackExportOptions::default(),
+        Some("pack-pw"),
+    )
+    .unwrap();
+    assert!(matches!(
+        classify_file(&encrypted_pack, None).expect("encrypted envelope should ask for password"),
+        ClassifiedFile::EncryptedNeedsPassword
+    ));
+    assert!(classify_file(&encrypted_pack, Some("wrong-pw")).is_err());
+    match classify_file(&encrypted_pack, Some("pack-pw")).expect("right password must classify pack") {
+        ClassifiedFile::WorkspacePack(pack) => assert_eq!(pack.workspaces[0].name, "Learn Guitar"),
+        other => panic!("expected WorkspacePack after decrypt, got {other:?}"),
+    }
+
+    // 5. Unsupported packVersion rejected with a clear message.
+    let mut future_pack: Value = serde_json::from_str(&pack_json).unwrap();
+    future_pack["packVersion"] = serde_json::json!(99);
+    let future_err = classify_file(&future_pack.to_string(), None)
+        .expect_err("unsupported packVersion must be rejected");
+    assert!(
+        future_err.contains("99") && future_err.to_lowercase().contains("version"),
+        "expected clear unsupported packVersion error, got: {future_err}"
+    );
+
+    // 6. Malformed JSON rejected.
+    let bad_json_err = classify_file("{not valid json", None).expect_err("malformed JSON must fail");
+    assert!(!bad_json_err.is_empty());
+
+    // 7. Unknown JSON object rejected.
+    let unknown_err = classify_file(r#"{"hello":"world"}"#, None)
+        .expect_err("unknown JSON format must be rejected");
+    assert!(!unknown_err.is_empty());
+
+    // 8. Oversize plaintext (> 32 MB) and oversize envelope (> 48 MB) rejected before parsing.
+    let oversize_plain = " ".repeat(MAX_PACK_BYTES + 1);
+    let plain_size_err =
+        classify_file(&oversize_plain, None).expect_err("oversize plaintext must be rejected");
+    assert!(plain_size_err.contains("32 MB"), "{plain_size_err}");
+
+    let oversize_env = " ".repeat(MAX_PACK_ENVELOPE_BYTES + 1);
+    let env_size_err =
+        classify_file(&oversize_env, None).expect_err("oversize envelope must be rejected");
+    assert!(env_size_err.contains("48 MB"), "{env_size_err}");
+}
+
+#[test]
+fn full_backup_restore_refuses_plaintext_and_encrypted_packs_with_guidance_without_touching_db() {
+    let src = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&src);
+
+    let plain_pack =
+        build_pack_json(&src, &["w1".to_string()], &PackExportOptions::default(), None).unwrap();
+    let encrypted_pack = build_pack_json(
+        &src,
+        &["w1".to_string()],
+        &PackExportOptions::default(),
+        Some("secret-pack-pw"),
+    )
+    .unwrap();
+
+    // Legacy v0.6 BackupPayload parser itself rejects `.orionpack` because `version` is omitted.
+    assert!(
+        serde_json::from_str::<BackupPayload>(&plain_pack).is_err(),
+        "v0.6 BackupPayload parser must fail to deserialize a .orionpack"
+    );
+
+    let mut recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order) VALUES ('keep-me', 'Keep Me', '#22c55e', 'star', 0)",
+            [],
+        )
+        .unwrap();
+
+    let plain_err = import_data_into_conn(&mut recipient, plain_pack, None)
+        .expect_err("Restore must refuse plaintext .orionpack");
+    assert!(
+        plain_err.contains("Import shared pack"),
+        "Restore error must guide user to Import shared pack, got: {plain_err}"
+    );
+
+    let enc_err = import_data_into_conn(&mut recipient, encrypted_pack, Some("secret-pack-pw"))
+        .expect_err("Restore must refuse encrypted .orionpack even with valid password");
+    assert!(
+        enc_err.contains("Import shared pack"),
+        "Restore error on encrypted pack must guide user to Import shared pack, got: {enc_err}"
+    );
+
+    let remaining: Vec<String> = {
+        let mut stmt = recipient.prepare("SELECT id FROM workspaces").unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(remaining, vec!["keep-me".to_string()]);
+}
+
+#[test]
+fn preview_detects_case_insensitive_trimmed_conflicts_item_counts_and_scripts_list() {
+    let src = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&src);
+
+    let pack_json = build_pack_json(
+        &src,
+        &["w1".to_string(), "w2".to_string()],
+        &PackExportOptions {
+            include_scripts: true,
+            include_env_keys: true,
+            include_tasks: true,
+            local_path_mode: LocalPathExportMode::PortableStubs,
+        },
+        None,
+    )
+    .unwrap();
+
+    // Recipient already has "  learn guitar  " (different case & whitespace).
+    let recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order) VALUES ('local-ws', '  learn guitar  ', '#10b981', 'star', 4)",
+            [],
+        )
+        .unwrap();
+
+    let preview = preview_workspace_pack_from_conn(&recipient, &pack_json, None)
+        .expect("preview must succeed for plaintext pack");
+    assert_eq!(preview.status, "ready");
+    assert_eq!(preview.file_kind, Some(PackFileKind::WorkspacePack));
+    assert_eq!(preview.workspaces.len(), 2);
+
+    let guitar = &preview.workspaces[0];
+    assert_eq!(guitar.name, "Learn Guitar");
+    assert!(guitar.conflict, "trimmed case-insensitive match must flag conflict");
+    assert_eq!(guitar.existing_workspace_id.as_deref(), Some("local-ws"));
+    assert_eq!(guitar.resource_count, 3);
+    assert_eq!(guitar.script_count, 1);
+    assert_eq!(guitar.task_count, 2);
+    assert_eq!(guitar.env_var_count, 1);
+
+    let work = &preview.workspaces[1];
+    assert_eq!(work.name, "Secret Work");
+    assert!(!work.conflict);
+    assert!(work.existing_workspace_id.is_none());
+    assert_eq!(work.resource_count, 1);
+    assert_eq!(work.script_count, 1);
+    assert_eq!(work.task_count, 1);
+    assert_eq!(work.env_var_count, 1);
+
+    // Scripts list surfaces titles, types, and workspace names for review.
+    assert_eq!(preview.scripts.len(), 2);
+    assert_eq!(preview.scripts[0].title, "Metronome");
+    assert_eq!(preview.scripts[0].script_type, "python");
+    assert_eq!(preview.scripts[0].workspace_name, "Learn Guitar");
+    assert_eq!(preview.scripts[1].title, "Deploy Prod");
+    assert_eq!(preview.scripts[1].script_type, "bash");
+}
+
+#[test]
+fn additive_import_validates_rows_skips_invalid_items_preserves_unknown_scripts_mints_fresh_ids_and_appends_sort_order() {
+    let pack = serde_json::json!({
+        "orionExport": PACK_MARKER,
+        "packVersion": PACK_VERSION,
+        "exportedAt": "2026-12-10 12:00:00",
+        "appVersion": "0.7.0",
+        "sourceOs": "macos",
+        "workspaces": [
+            { "id": "fixed-ws-1", "name": "Imported Hub", "color": "#38bdf8", "icon": "rocket", "sortOrder": 0 },
+            { "id": "fixed-ws-conflict", "name": "  existing hub ", "color": "#f43f5e", "icon": null, "sortOrder": 1 }
+        ],
+        "resources": [
+            { "workspaceId": "fixed-ws-1", "type": "link", "title": "Valid Web", "targetPath": "https://example.com", "preferredApp": "default", "sortOrder": 0 },
+            { "workspaceId": "fixed-ws-1", "type": "link", "title": "Valid Stub", "targetPath": "file:guide.pdf", "preferredApp": "default", "sortOrder": 1 },
+            { "workspaceId": "fixed-ws-1", "type": "folder", "title": "Folder Stub", "targetPath": "my-repo", "preferredApp": "default", "sortOrder": 2 },
+            { "workspaceId": "fixed-ws-1", "type": "link", "title": "XSS Link", "targetPath": "javascript:alert(1)", "preferredApp": "default", "sortOrder": 3 },
+            { "workspaceId": "fixed-ws-1", "type": "link", "title": "   ", "targetPath": "https://empty-title.example", "preferredApp": "default", "sortOrder": 4 },
+            { "workspaceId": "fixed-ws-1", "type": "link", "title": "Huge Path", "targetPath": format!("https://example.com/{}", "a".repeat(2100)), "preferredApp": "default", "sortOrder": 5 },
+            { "workspaceId": "fixed-ws-1", "type": "link", "title": "Empty Stub", "targetPath": "file:", "preferredApp": "default", "sortOrder": 6 }
+        ],
+        "automationScripts": [
+            { "workspaceId": "fixed-ws-1", "title": "Portable Py", "scriptType": "python", "scriptContent": "print('hi')", "sortOrder": 0 },
+            { "workspaceId": "fixed-ws-1", "title": "Future Shell", "scriptType": "fish", "scriptContent": "echo fish", "sortOrder": 1 },
+            { "workspaceId": "fixed-ws-1", "title": "Empty Body", "scriptType": "python", "scriptContent": "   ", "sortOrder": 2 }
+        ],
+        "tasks": [
+            { "workspaceId": "fixed-ws-1", "title": "Review scripts", "isCompleted": false },
+            { "workspaceId": "fixed-ws-1", "title": "", "isCompleted": false }
+        ],
+        "envVarKeys": [
+            { "workspaceId": "fixed-ws-1", "envKey": "API_TOKEN" },
+            { "workspaceId": "fixed-ws-1", "envKey": "BAD KEY=1" }
+        ]
+    })
+    .to_string();
+
+    let mut recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order) VALUES ('existing-1', 'Existing Hub', '#22c55e', 'home', 5)",
+            [],
+        )
+        .unwrap();
+
+    let choices = vec![
+        WorkspaceImportChoice {
+            pack_workspace_id: "fixed-ws-1".to_string(),
+            include: true,
+            conflict_action: ConflictAction::Skip,
+        },
+        WorkspaceImportChoice {
+            pack_workspace_id: "fixed-ws-conflict".to_string(),
+            include: true,
+            conflict_action: ConflictAction::Skip,
+        },
+    ];
+
+    let summary = import_workspace_pack_into_conn(&mut recipient, &pack, None, &choices)
+        .expect("additive import must succeed while skipping invalid rows");
+
+    assert_eq!(summary.workspaces_added, 1);
+    assert_eq!(summary.workspaces_merged, 0);
+    assert_eq!(summary.workspaces_skipped, 1);
+    assert_eq!(summary.resources_added, 3);
+    assert_eq!(summary.resources_skipped, 4);
+    assert_eq!(summary.scripts_added, 2);
+    assert_eq!(summary.scripts_skipped, 1);
+    assert_eq!(summary.tasks_added, 1);
+    assert_eq!(summary.tasks_skipped, 1);
+    assert_eq!(summary.env_vars_added, 1);
+    assert_eq!(summary.env_vars_skipped, 1);
+    assert_eq!(summary.env_vars_needing_values, 1);
+    assert_eq!(summary.unrunnable_count, 1);
+    assert_eq!(summary.unrunnable_scripts, vec!["Future Shell".to_string()]);
+    assert_eq!(summary.unrunnable_types, vec!["fish".to_string()]);
+    assert!(
+        summary.skipped_items.len() >= 8,
+        "expected detailed skip reasons, got: {:?}",
+        summary.skipped_items
+    );
+
+    let first_id = summary
+        .first_workspace_id
+        .as_deref()
+        .expect("first imported workspace ID must be returned");
+    assert_ne!(
+        first_id, "fixed-ws-1",
+        "fresh UUID must be minted instead of reusing pack workspace ID"
+    );
+
+    // Existing workspace preserved and new workspace appended strictly after max sort_order (5 -> 6).
+    let ws_rows: Vec<(String, String, i64)> = {
+        let mut stmt = recipient
+            .prepare("SELECT id, name, sort_order FROM workspaces ORDER BY sort_order ASC")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(ws_rows.len(), 2);
+    assert_eq!(ws_rows[0], ("existing-1".to_string(), "Existing Hub".to_string(), 5));
+    assert_eq!(ws_rows[1], (first_id.to_string(), "Imported Hub".to_string(), 6));
+
+    // Unknown script type ("fish") stored verbatim.
+    let stored_fish: (String, String) = recipient
+        .query_row(
+            "SELECT script_type, script_content FROM automation_scripts WHERE title = 'Future Shell'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored_fish, ("fish".to_string(), "echo fish".to_string()));
+
+    // Env var inserted with empty value.
+    let stored_env: (String, String) = recipient
+        .query_row(
+            "SELECT env_key, env_value FROM workspace_env_vars WHERE workspace_id = ?1",
+            [first_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored_env, ("API_TOKEN".to_string(), String::new()));
+
+    // Fresh IDs on every row: re-importing a renamed pack using the exact same source pack IDs succeeds with distinct IDs.
+    let renamed_pack = pack.replace("\"Imported Hub\"", "\"Imported Hub Renamed\"");
+    let second_summary = import_workspace_pack_into_conn(
+        &mut recipient,
+        &renamed_pack,
+        None,
+        &[WorkspaceImportChoice {
+            pack_workspace_id: "fixed-ws-1".to_string(),
+            include: true,
+            conflict_action: ConflictAction::Skip,
+        }],
+    )
+    .expect("re-importing with same source pack IDs must not collide");
+    assert_eq!(second_summary.workspaces_added, 1);
+    assert_ne!(second_summary.first_workspace_id.as_deref(), Some(first_id));
+}
+
+#[test]
+fn additive_import_rolls_back_atomically_on_forced_database_failure() {
+    let src = db::open_in_memory().unwrap();
+    seed_multi_workspace_db(&src);
+    let pack_json = build_pack_json(
+        &src,
+        &["w1".to_string()],
+        &PackExportOptions {
+            include_scripts: true,
+            include_env_keys: true,
+            include_tasks: true,
+            local_path_mode: LocalPathExportMode::PortableStubs,
+        },
+        None,
+    )
+    .unwrap();
+
+    let mut recipient = db::open_in_memory().unwrap();
+    recipient
+        .execute_batch(
+            "INSERT INTO workspaces (id, name, color, icon, sort_order)
+             VALUES ('existing-ws', 'Existing', '#22c55e', 'home', 0);
+             CREATE TRIGGER fail_on_env_insert
+             BEFORE INSERT ON workspace_env_vars
+             BEGIN
+                 SELECT RAISE(ABORT, 'forced atomic rollback test');
+             END;",
+        )
+        .unwrap();
+
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "w1".to_string(),
+        include: true,
+        conflict_action: ConflictAction::Skip,
+    }];
+
+    let err = import_workspace_pack_into_conn(&mut recipient, &pack_json, None, &choices)
+        .expect_err("forced DB trigger failure must abort import");
+    assert!(err.contains("forced atomic rollback test"), "{err}");
+
+    // Nothing from the pack (workspace, resources, scripts, tasks, env vars) may remain.
+    for (table, expected) in [
+        ("workspaces", 1i64),
+        ("resources", 0i64),
+        ("automation_scripts", 0i64),
+        ("tasks", 0i64),
+        ("workspace_env_vars", 0i64),
+    ] {
+        let count: i64 = recipient
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, expected, "table {table} must be untouched after rollback");
+    }
 }

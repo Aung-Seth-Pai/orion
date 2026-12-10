@@ -16,6 +16,8 @@ pub mod models;
 pub mod path_portability;
 /// Workspace pack (`.orionpack`) serialization and safety rules.
 pub mod pack_codec;
+/// Pure additive import planner and atomic SQLite apply for workspace packs.
+pub mod import_planner;
 /// Pure pre-export secret scanner for workspace automation scripts.
 pub mod secret_scanner;
 /// Every OS-specific behaviour in the app. See `platform/mod.rs` for the rule
@@ -31,10 +33,11 @@ use commands::{
     export_backup_to_file, export_pack_to_file, find_resource_by_target, get_ai_status,
     get_env_vars, get_resources, get_scripts, get_settings, get_tasks,
     get_all_workspace_times, get_platform_info, get_workspace_time, get_workspaces, import_data,
-    inspect_backup,
+    import_workspace_pack, inspect_backup,
     launch_resource,
     log_timer_session,
-    notify_timer_complete, open_log_folder, reindex_all, reorder_resources, reorder_scripts,
+    notify_timer_complete, open_log_folder, preview_workspace_pack, reindex_all, reorder_resources,
+    reorder_scripts,
     remove_ai_model, reorder_workspaces, reset_workspace_time, scan_pack_export, search_all,
     set_spotlight_shortcut,
     suggest_resources,
@@ -318,6 +321,8 @@ pub fn run() {
             export_backup_to_file,
             export_pack_to_file,
             scan_pack_export,
+            preview_workspace_pack,
+            import_workspace_pack,
             import_data,
             inspect_backup,
             get_platform_info,

@@ -9,8 +9,13 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::task::spawn_blocking;
 
 use crate::db::Db;
+use crate::import_planner::{
+    apply_import_plan, build_preview, load_recipient_snapshot, plan_import, ImportPackInput,
+    PackFileKind, PackImportSummary, PackPreview, WorkspaceImportChoice,
+};
 use crate::pack_codec::{
-    normalize_workspace_ids, suggested_pack_filename, write_pack_to_path, PackExportOptions,
+    classify_file, normalize_workspace_ids, suggested_pack_filename, write_pack_to_path,
+    ClassifiedFile, PackExportOptions,
 };
 use crate::platform;
 use crate::secret_scanner::{
@@ -191,4 +196,91 @@ pub async fn export_pack_to_file(
     .map_err(|e| format!("background task failed: {e}"))??;
 
     Ok(Some(saved_path))
+}
+
+/// Connection-level core behind [`preview_workspace_pack`].
+pub fn preview_workspace_pack_from_conn(
+    conn: &rusqlite::Connection,
+    text: &str,
+    password: Option<&str>,
+) -> Result<PackPreview, String> {
+    match classify_file(text, password)? {
+        ClassifiedFile::EncryptedNeedsPassword => Ok(PackPreview::needs_password()),
+        ClassifiedFile::WorkspacePack(pack) => {
+            let snapshot = load_recipient_snapshot(conn)?;
+            let input = ImportPackInput::from_workspace_pack(pack);
+            Ok(build_preview(&input, PackFileKind::WorkspacePack, &snapshot))
+        }
+        // COMPROMISE(028): Additive import of full personal backups with env
+        // values retained is deferred to
+        // `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`.
+        ClassifiedFile::FullBackup(_) => Err(
+            "Additive import from full personal backups is not yet supported. Use Personal Backup → Import data… to restore a full backup."
+                .into(),
+        ),
+    }
+}
+
+/// Read-only preview of a `.orionpack` file before additive import.
+#[tauri::command]
+pub async fn preview_workspace_pack(
+    db: State<'_, Db>,
+    text: String,
+    password: Option<String>,
+) -> Result<PackPreview, String> {
+    let conn = db.0.clone();
+    spawn_blocking(move || {
+        let guard = lock_db(&conn)?;
+        preview_workspace_pack_from_conn(&guard, &text, password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))?
+}
+
+/// Connection-level core behind [`import_workspace_pack`].
+pub fn import_workspace_pack_into_conn(
+    conn: &mut rusqlite::Connection,
+    text: &str,
+    password: Option<&str>,
+    choices: &[WorkspaceImportChoice],
+) -> Result<PackImportSummary, String> {
+    match classify_file(text, password)? {
+        ClassifiedFile::EncryptedNeedsPassword => {
+            Err("This workspace pack is encrypted. Enter the password it was exported with.".into())
+        }
+        ClassifiedFile::WorkspacePack(pack) => {
+            let snapshot = load_recipient_snapshot(conn)?;
+            let input = ImportPackInput::from_workspace_pack(pack);
+            let plan = plan_import(&input, &snapshot, choices);
+            apply_import_plan(conn, &plan)
+        }
+        // COMPROMISE(028): Additive import of full personal backups with env
+        // values retained is deferred to
+        // `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`.
+        ClassifiedFile::FullBackup(_) => Err(
+            "Additive import from full personal backups is not yet supported. Use Personal Backup → Import data… to restore a full backup."
+                .into(),
+        ),
+    }
+}
+
+/// Plans and atomically applies an additive workspace pack import.
+///
+/// COMPROMISE(028): Background semantic search indexing for newly imported
+/// workspaces, resources, and scripts is deferred to
+/// `issues/030-unlinked-local-items-relinking-and-import-polish.md`.
+#[tauri::command]
+pub async fn import_workspace_pack(
+    db: State<'_, Db>,
+    text: String,
+    password: Option<String>,
+    choices: Vec<WorkspaceImportChoice>,
+) -> Result<PackImportSummary, String> {
+    let conn = db.0.clone();
+    spawn_blocking(move || {
+        let mut guard = lock_db(&conn)?;
+        import_workspace_pack_into_conn(&mut guard, &text, password.as_deref(), &choices)
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))?
 }
