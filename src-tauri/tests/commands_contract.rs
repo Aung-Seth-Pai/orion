@@ -1561,3 +1561,196 @@ fn link_resource_local_path_command_and_camel_case_contract() {
     );
     assert_eq!(linked_json["targetPath"], EXPECTED_LOCAL_FILE_URL);
 }
+
+#[test]
+fn unlinked_resources_route_to_open_workspace_in_keyword_and_semantic_search() {
+    let conn = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &conn,
+        serde_json::from_value(json!({ "name": "Routing Hub" })).unwrap(),
+    )
+    .unwrap();
+
+    #[cfg(target_os = "windows")]
+    let (foreign_folder, foreign_file_url) = (
+        "/Users/alice/routing-foreign-repo",
+        "file:///Users/alice/routing-foreign.pdf",
+    );
+    #[cfg(target_os = "macos")]
+    let (foreign_folder, foreign_file_url) = (
+        r"C:\Users\alice\routing-foreign-repo",
+        "file:///C:/Users/alice/routing-foreign.pdf",
+    );
+
+    // Linked resources (web link, native folder, native file link).
+    let web_link = commands::create_resource_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "link",
+            "title": "Routing Web Link",
+            "targetPath": "https://docs.orion.dev/routing"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let native_folder = commands::create_resource_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "folder",
+            "title": "Routing Native Folder",
+            "targetPath": SAMPLE_FOLDER_PATH
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let native_file = commands::create_resource_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "link",
+            "title": "Routing Native File",
+            "targetPath": SAMPLE_LOCAL_FILE_PATH
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Unlinked resources: portable stubs + foreign-OS absolute paths.
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path, preferred_app, sort_order)
+         VALUES
+           ('stub-folder', ?1, 'folder', 'Routing Stub Folder', 'orion-stub', 'default', 3),
+           ('stub-file', ?1, 'link', 'Routing Stub File', 'file:guide.pdf', 'default', 4),
+           ('foreign-folder', ?1, 'folder', 'Routing Foreign Folder', ?2, 'default', 5),
+           ('foreign-file', ?1, 'link', 'Routing Foreign File', ?3, 'default', 6)",
+        params![ws.id, foreign_folder, foreign_file_url],
+    )
+    .unwrap();
+
+    // Keyword search: unscoped and scoped (/folder, /link) route unlinked items to open_workspace.
+    let keyword_all = commands::search_keyword_in_conn(&conn, "Routing").unwrap();
+    fn by_title<'a>(
+        results: &'a [orion_lib::models::SearchResult],
+        title: &str,
+    ) -> &'a orion_lib::models::SearchResult {
+        results
+            .iter()
+            .find(|r| r.title == title)
+            .unwrap_or_else(|| panic!("expected search result titled '{title}' in {results:?}"))
+    }
+
+    for (title, expected_id, expected_type) in [
+        ("Routing Web Link", web_link.id.as_str(), "link"),
+        ("Routing Native Folder", native_folder.id.as_str(), "folder"),
+        ("Routing Native File", native_file.id.as_str(), "link"),
+    ] {
+        let hit = by_title(&keyword_all, title);
+        assert_eq!(hit.item_type, expected_type);
+        assert_eq!(hit.action, "launch_resource", "{title} should launch");
+        assert_eq!(hit.id, expected_id, "{title} should carry resource id");
+    }
+
+    for (title, expected_type, expected_subtitle) in [
+        ("Routing Stub Folder", "folder", "orion-stub"),
+        ("Routing Stub File", "link", "file:guide.pdf"),
+        ("Routing Foreign Folder", "folder", foreign_folder),
+        ("Routing Foreign File", "link", foreign_file_url),
+    ] {
+        let hit = by_title(&keyword_all, title);
+        assert_eq!(hit.item_type, expected_type);
+        assert_eq!(hit.subtitle, expected_subtitle);
+        assert_eq!(
+            hit.action, "open_workspace",
+            "{title} must route to open_workspace in keyword search"
+        );
+        assert_eq!(
+            hit.id, ws.id,
+            "{title} must target its owning workspace id in keyword search"
+        );
+    }
+
+    // Scoped /folder and /link searches preserve the same routing.
+    let folder_hits = commands::search_keyword_in_conn(&conn, "/folder Routing").unwrap();
+    assert_eq!(
+        by_title(&folder_hits, "Routing Stub Folder").action,
+        "open_workspace"
+    );
+    assert_eq!(by_title(&folder_hits, "Routing Stub Folder").id, ws.id);
+    assert_eq!(
+        by_title(&folder_hits, "Routing Native Folder").action,
+        "launch_resource"
+    );
+
+    let link_hits = commands::search_keyword_in_conn(&conn, "/link Routing").unwrap();
+    assert_eq!(
+        by_title(&link_hits, "Routing Foreign File").action,
+        "open_workspace"
+    );
+    assert_eq!(by_title(&link_hits, "Routing Foreign File").id, ws.id);
+    assert_eq!(
+        by_title(&link_hits, "Routing Web Link").action,
+        "launch_resource"
+    );
+
+    // Semantic search: index all resources and verify KNN hydration routes unlinked items identically.
+    for (id, kind) in [
+        (web_link.id.as_str(), "link"),
+        (native_folder.id.as_str(), "folder"),
+        (native_file.id.as_str(), "link"),
+        ("stub-folder", "folder"),
+        ("stub-file", "link"),
+        ("foreign-folder", "folder"),
+        ("foreign-file", "link"),
+    ] {
+        insert_dummy_vector(&conn, id, kind);
+    }
+    let query_blob = embedding_to_blob(&vec![0.1f32; EMBEDDING_DIM]);
+    let semantic_hits = commands::search_semantic_in_conn(&conn, &query_blob).unwrap();
+
+    for (title, expected_id) in [
+        ("Routing Web Link", web_link.id.as_str()),
+        ("Routing Native Folder", native_folder.id.as_str()),
+        ("Routing Native File", native_file.id.as_str()),
+    ] {
+        let hit = by_title(&semantic_hits, title);
+        assert_eq!(
+            hit.action, "launch_resource",
+            "{title} should launch in semantic search"
+        );
+        assert_eq!(hit.id, expected_id);
+    }
+
+    for title in [
+        "Routing Stub Folder",
+        "Routing Stub File",
+        "Routing Foreign Folder",
+        "Routing Foreign File",
+    ] {
+        let hit = by_title(&semantic_hits, title);
+        assert_eq!(
+            hit.action, "open_workspace",
+            "{title} must route to open_workspace in semantic search"
+        );
+        assert_eq!(
+            hit.id, ws.id,
+            "{title} must target its owning workspace id in semantic search"
+        );
+    }
+
+    // Relinking a stub immediately restores launch_resource in both keyword and semantic search.
+    commands::link_resource_local_path_in_conn(&conn, "stub-folder", Some(SAMPLE_FOLDER_PATH))
+        .unwrap()
+        .expect("relinking stub-folder must succeed");
+
+    let keyword_after = commands::search_keyword_in_conn(&conn, "/folder Routing Stub").unwrap();
+    assert_eq!(keyword_after.len(), 1);
+    assert_eq!(keyword_after[0].action, "launch_resource");
+    assert_eq!(keyword_after[0].id, "stub-folder");
+
+    let semantic_after = commands::search_semantic_in_conn(&conn, &query_blob).unwrap();
+    let relinked_sem = by_title(&semantic_after, "Routing Stub Folder");
+    assert_eq!(relinked_sem.action, "launch_resource");
+    assert_eq!(relinked_sem.id, "stub-folder");
+}

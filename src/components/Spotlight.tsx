@@ -211,7 +211,7 @@ export default function Spotlight() {
           results.map((item, index) => {
             const Icon = TYPE_ICONS[item.itemType];
             return (
-              <li key={`${item.action}-${item.id}`}>
+              <li key={`${item.action}-${item.itemType}-${item.id}-${index}`}>
                 <button
                   onMouseEnter={() => setSelected(index)}
                   onClick={() => void execute(item)}

@@ -217,4 +217,66 @@ describe("Spotlight", () => {
     expect(invoke).not.toHaveBeenCalledWith("show_main");
     expect(input).toHaveValue("");
   });
+
+  it("opens the owning workspace without launching when selecting an unlinked resource alongside its workspace", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const mixedResults: SearchResult[] = [
+        {
+          itemType: "workspace",
+          id: "w1",
+          title: "Learn Guitar",
+          subtitle: "Workspace",
+          action: "open_workspace",
+        },
+        {
+          itemType: "folder",
+          id: "w1",
+          title: "Guitar Tabs",
+          subtitle: "tabs",
+          action: "open_workspace",
+        },
+        {
+          itemType: "link",
+          id: "w1",
+          title: "Scales Sheet",
+          subtitle: "file:scales.pdf",
+          action: "open_workspace",
+        },
+      ];
+      searchAll.mockResolvedValue(mixedResults);
+
+      render(<Spotlight />);
+      const input = screen.getByPlaceholderText(
+        "Search workspaces, links, folders, scripts…"
+      );
+
+      fireEvent.change(input, { target: { value: "guitar" } });
+
+      await waitFor(() => {
+        expect(screen.getByText("Learn Guitar")).toBeInTheDocument();
+        expect(screen.getByText("Guitar Tabs")).toBeInTheDocument();
+        expect(screen.getByText("Scales Sheet")).toBeInTheDocument();
+      });
+
+      // Multiple open_workspace results targeting the same workspace must not trigger duplicate React key warnings.
+      const duplicateKeyErrors = errorSpy.mock.calls.filter((args) =>
+        args.some((arg) => typeof arg === "string" && arg.includes("same key"))
+      );
+      expect(duplicateKeyErrors).toHaveLength(0);
+
+      // Select the unlinked folder and press Enter -> opens workspace, never launches resource.
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(emitTo).toHaveBeenCalledWith("main", "orion-select-workspace", "w1");
+        expect(invoke).toHaveBeenCalledWith("show_main");
+        expect(invoke).toHaveBeenCalledWith("hide_spotlight");
+      });
+      expect(launchResource).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

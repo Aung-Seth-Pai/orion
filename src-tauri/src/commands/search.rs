@@ -400,32 +400,62 @@ pub(super) const MAX_QUERY_CHARS: usize = 100;
 const SEARCH_LIMIT: i64 = 25;
 
 /// Search UNION arms. Every arm MUST alias its columns to the outer query's
-/// schema (kind, id, title, subtitle, action) — scoped searches execute an
-/// arm standalone inside `SELECT kind, id, title, subtitle, action FROM (...)`.
+/// schema (kind, id, title, subtitle, action, workspace_id) — scoped searches
+/// execute an arm standalone inside
+/// `SELECT kind, id, title, subtitle, action, workspace_id FROM (...)`.
 const SEARCH_ARM_WORKSPACES: &str = "
     SELECT 'workspace' AS kind, id, name AS title,
-           'Workspace' AS subtitle, 'open_workspace' AS action
+           'Workspace' AS subtitle, 'open_workspace' AS action,
+           NULL AS workspace_id
     FROM workspaces WHERE name LIKE ?1 ESCAPE '\\'";
 
 const SEARCH_ARM_LINKS: &str = "
     SELECT 'link' AS kind, id, title,
-           target_path AS subtitle, 'launch_resource' AS action
+           target_path AS subtitle, 'launch_resource' AS action,
+           workspace_id
     FROM resources
     WHERE type = 'link' AND (title LIKE ?1 ESCAPE '\\' OR target_path LIKE ?1 ESCAPE '\\')";
 
 const SEARCH_ARM_FOLDERS: &str = "
     SELECT 'folder' AS kind, id, title,
-           target_path AS subtitle, 'launch_resource' AS action
+           target_path AS subtitle, 'launch_resource' AS action,
+           workspace_id
     FROM resources
     WHERE type = 'folder' AND (title LIKE ?1 ESCAPE '\\' OR target_path LIKE ?1 ESCAPE '\\')";
 
 const SEARCH_ARM_SCRIPTS: &str = "
     SELECT 'script' AS kind, s.id, s.title,
            CASE WHEN w.name IS NULL THEN 'Global script' ELSE w.name END AS subtitle,
-           'execute_script' AS action
+           'execute_script' AS action,
+           NULL AS workspace_id
     FROM automation_scripts s
     LEFT JOIN workspaces w ON w.id = s.workspace_id
     WHERE s.title LIKE ?1 ESCAPE '\\'";
+
+/// Builds a `SearchResult` for a link or folder resource, routing unlinked
+/// local items (portable stubs and cross-OS foreign paths) to `open_workspace`
+/// targeting their owning workspace so recipients can locate and relink them
+/// from Spotlight instead of triggering a failing launch.
+fn resource_search_result(
+    id: String,
+    workspace_id: String,
+    kind: String,
+    title: String,
+    target_path: String,
+) -> SearchResult {
+    let unlinked = crate::path_portability::is_unlinked_resource(&kind, &target_path);
+    SearchResult {
+        item_type: kind,
+        id: if unlinked { workspace_id } else { id },
+        title,
+        subtitle: target_path,
+        action: if unlinked {
+            "open_workspace".to_string()
+        } else {
+            "launch_resource".to_string()
+        },
+    }
+}
 
 pub(super) fn build_like_pattern(query: &str) -> String {
     let escaped = query
@@ -535,26 +565,23 @@ fn hydrate_semantic_hit(
             }),
         "link" | "folder" => conn
             .query_row(
-                "SELECT type, title, target_path FROM resources WHERE id = ?1",
+                "SELECT workspace_id, type, title, target_path FROM resources WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
                     ))
                 },
             )
             .optional()
             .map(|row| {
-                row.map(|(kind, title, target)| SearchResult {
+                row.map(|(workspace_id, kind, title, target)| {
                     // Read from the row, not the index: a resource retyped from
                     // link to folder would otherwise keep its stale kind.
-                    item_type: kind,
-                    id: id.to_string(),
-                    title,
-                    subtitle: target,
-                    action: "launch_resource".to_string(),
+                    resource_search_result(id.to_string(), workspace_id, kind, title, target)
                 })
             }),
         INDEX_SCRIPT => conn
@@ -615,6 +642,29 @@ fn ai_not_ready_notice() -> SearchResult {
     }
 }
 
+/// Connection-level semantic KNN search and hit hydration core behind
+/// [`search_all`] `/ai` scope; testable without downloading the MiniLM model.
+pub fn search_semantic_in_conn(
+    conn: &rusqlite::Connection,
+    query_embedding_blob: &[u8],
+) -> Result<Vec<SearchResult>, String> {
+    let hits = knn_search(conn, query_embedding_blob, SEMANTIC_LIMIT)?;
+
+    // No neighbours at all means the index is empty, not that the query
+    // matched nothing: KNN always returns the k closest vectors that exist.
+    if hits.is_empty() {
+        return Ok(vec![ai_index_empty_notice()]);
+    }
+
+    let mut results = Vec::with_capacity(hits.len());
+    for (id, item_type) in hits {
+        if let Some(result) = hydrate_semantic_hit(conn, &id, &item_type)? {
+            results.push(result);
+        }
+    }
+    Ok(results)
+}
+
 /// Meaning-based search over the local index. Never downloads: callers check
 /// [`crate::ai::is_model_downloaded`] first and show the notice instead.
 async fn semantic_search(
@@ -627,21 +677,7 @@ async fn semantic_search(
         let blob = crate::ai::embedding_to_blob(&embedding);
 
         let guard = lock_db(&conn)?;
-        let hits = knn_search(&guard, &blob, SEMANTIC_LIMIT)?;
-
-        // No neighbours at all means the index is empty, not that the query
-        // matched nothing: KNN always returns the k closest vectors that exist.
-        if hits.is_empty() {
-            return Ok(vec![ai_index_empty_notice()]);
-        }
-
-        let mut results = Vec::with_capacity(hits.len());
-        for (id, item_type) in hits {
-            if let Some(result) = hydrate_semantic_hit(&guard, &id, &item_type)? {
-                results.push(result);
-            }
-        }
-        Ok(results)
+        search_semantic_in_conn(&guard, &blob)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -681,7 +717,7 @@ pub fn search_keyword_in_conn(
     }
 
     let sql = format!(
-        "SELECT kind, id, title, subtitle, action FROM ({})
+        "SELECT kind, id, title, subtitle, action, workspace_id FROM ({})
          ORDER BY title COLLATE NOCASE ASC
          LIMIT ?2",
         arms.join(" UNION ALL ")
@@ -693,19 +729,34 @@ pub fn search_keyword_in_conn(
 
     let rows = stmt
         .query_map(params![pattern, SEARCH_LIMIT], |row| {
-            Ok(SearchResult {
-                item_type: row.get(0)?,
-                id: row.get(1)?,
-                title: row.get(2)?,
-                subtitle: row.get(3)?,
-                action: row.get(4)?,
-            })
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
         })
         .map_err(|e| format!("failed to execute search: {e}"))?;
 
     let mut results = Vec::new();
     for row in rows {
-        results.push(row.map_err(|e| format!("failed to read search result: {e}"))?);
+        let (kind, id, title, subtitle, action, workspace_id) =
+            row.map_err(|e| format!("failed to read search result: {e}"))?;
+        let item = match (kind.as_str(), workspace_id) {
+            ("link" | "folder", Some(ws_id)) => {
+                resource_search_result(id, ws_id, kind, title, subtitle)
+            }
+            _ => SearchResult {
+                item_type: kind,
+                id,
+                title,
+                subtitle,
+                action,
+            },
+        };
+        results.push(item);
     }
     Ok(results)
 }
@@ -752,6 +803,11 @@ mod tests {
     use super::super::workspaces::workspace_cascade_ids;
     use super::*;
 
+    #[cfg(target_os = "windows")]
+    const NATIVE_SAMPLE_FOLDER: &str = r"C:\src\payments";
+    #[cfg(target_os = "macos")]
+    const NATIVE_SAMPLE_FOLDER: &str = "/src/payments";
+
     /// A database with one item of each kind plus a matching vector, using
     /// synthetic unit vectors so the search path can be exercised without
     /// loading the real model.
@@ -761,12 +817,16 @@ mod tests {
 
         conn.execute_batch(
             "INSERT INTO workspaces (id, name) VALUES ('w1', 'Payments');
-             INSERT INTO resources (id, workspace_id, type, title, target_path)
-                 VALUES ('r1', 'w1', 'folder', 'Repo', 'C:\\src\\payments');
              INSERT INTO automation_scripts (id, workspace_id, title, script_type, script_content)
                  VALUES ('s1', 'w1', 'Deploy', 'cmd', 'echo deploy');
              INSERT INTO automation_scripts (id, workspace_id, title, script_type, script_content)
                  VALUES ('s2', NULL, 'Global cleanup', 'cmd', 'echo clean');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO resources (id, workspace_id, type, title, target_path)
+             VALUES ('r1', 'w1', 'folder', 'Repo', ?1)",
+            params![NATIVE_SAMPLE_FOLDER],
         )
         .unwrap();
 
@@ -904,7 +964,7 @@ mod tests {
             .unwrap();
         assert_eq!(folder.item_type, "folder");
         assert_eq!(folder.title, "Repo");
-        assert_eq!(folder.subtitle, "C:\\src\\payments");
+        assert_eq!(folder.subtitle, NATIVE_SAMPLE_FOLDER);
         assert_eq!(folder.action, "launch_resource");
 
         let scoped = hydrate_semantic_hit(&conn, "s1", "script")
@@ -995,7 +1055,7 @@ mod tests {
         // hit maps onto the right icon and action.
         assert_eq!(by_id("r1").item_type, "folder");
         assert!(by_id("r1").text.contains("Repo"));
-        assert!(by_id("r1").text.contains("C:\\src\\payments"));
+        assert!(by_id("r1").text.contains(NATIVE_SAMPLE_FOLDER));
 
         assert_eq!(by_id("s1").item_type, "script");
         assert_eq!(by_id("s2").text, "Global cleanup");

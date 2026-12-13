@@ -22,10 +22,10 @@ See `issues/prd.md` sections **User Stories (74–81)**, **Implementation Decisi
 
 - [x] Unlinked resources (portable stubs and foreign-OS local paths from cross-OS restores) render dimmed in `ResourcesPanel` with an "Unlinked" badge, explanatory tooltip, launch disabled, and a "Link local path…" action
 - [x] `link_resource_local_path` IPC command is registered with camelCase JSON, pinned in `commands_contract.rs` (all 44 existing contracts unchanged), chooses folder vs. file picker by resource type, normalizes via the existing update path, and returns the updated resource or none on cancel
-- [ ] Keyword and semantic search return the `open_workspace` action (targeting the resource's workspace) for unlinked resources instead of `launch_resource`, verified in contract tests
+- [x] Keyword and semantic search return the `open_workspace` action (targeting the resource's workspace) for unlinked resources instead of `launch_resource`, verified in contract tests
 - [x] Successful pack import with semantic search enabled queues imported workspaces, resources, and scripts for background embedding without blocking the import response
 - [x] `EnvVarsModal` displays an "Empty" badge on env var keys whose value is empty
-- [ ] Rust contract/unit tests and Vitest/RTL frontend tests cover unlinked rendering, relink action, search routing, background indexing trigger, and the Empty badge
+- [x] Rust contract/unit tests and Vitest/RTL frontend tests cover unlinked rendering, relink action, search routing, background indexing trigger, and the Empty badge
 - [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(030)` in the code wherever it lives in code
 
 ## Compromises allowed
@@ -64,5 +64,7 @@ Before starting, check `issues/compromises.md` for open entries owned by this is
 - Implemented post-import background semantic indexing (`IndexableItem`, `index_items_in_conn_with_embedder`, `spawn_index_items` in `src-tauri/src/commands/search.rs`; `collect_import_plan_index_items`, `import_workspace_pack_with_index_items_into_conn`, and non-blocking `spawn_index_items` call in `src-tauri/src/commands/packs.rs`), with contract test in `src-tauri/tests/pack_contract.rs`.
 - Added the `"Empty"` badge for empty-valued variables in `src/components/EnvVarsModal.tsx`, appended a test to `src/components/__tests__/EnvVarsModal.test.tsx`, removed the resolved `COMPROMISE(028)` marker from `commands/packs.rs`, and marked the `028 -> 030` row resolved in `issues/compromises.md`.
 
-**Remaining after human decision:**
-- Wire Spotlight search routing in `src-tauri/src/commands/search.rs` (both `search_keyword_in_conn` and `hydrate_semantic_hit`) so unlinked resources return `action = "open_workspace"` with `id = workspace_id`, add contract/unit tests covering both keyword and semantic search routing for unlinked resources, and finish ticking the remaining two acceptance criteria before moving `030` to `issues/done/`.
+**Completed in final iteration:**
+- Wired Spotlight search routing in `src-tauri/src/commands/search.rs` (`resource_search_result`, `search_keyword_in_conn`, `hydrate_semantic_hit`, and extracted `search_semantic_in_conn`) so both portable stubs and cross-OS foreign paths return `action = "open_workspace"` with `id = workspace_id` in keyword and semantic search, and updated `test_db_with_vectors` to use a host-native sample folder path for Windows/macOS CI parity.
+- Updated `src/components/Spotlight.tsx` result list keys to avoid duplicate React keys when multiple `open_workspace` results target the same workspace.
+- Added contract test `unlinked_resources_route_to_open_workspace_in_keyword_and_semantic_search` in `src-tauri/tests/commands_contract.rs` (additive only) and Vitest/RTL test in `src/components/Spotlight.test.tsx`.
