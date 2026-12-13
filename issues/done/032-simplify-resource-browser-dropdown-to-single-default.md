@@ -17,12 +17,12 @@ This refines User Stories 15–17 based on real-desktop UX review during v0.7.0 
 
 ## Acceptance criteria
 
-- [ ] Per-resource browser dropdown in `ResourcesPanel` (both new-link composer and inline resource editor) offers only `"default"` (labelled `"Default (<current global browser>)"`) plus the platform's specific browsers — `"System default"` is not offered as a second default option
-- [ ] Settings → General → Default Browser continues to offer `"System default"` alongside the platform's specific browsers and persists `default_browser` as before
-- [ ] Changing Settings → General → Default Browser immediately updates the `"Default (<current global browser>)"` label in `ResourcesPanel` and governs all links on `"default"`
-- [ ] Backend `browser_resolver` and `platform` contracts stay green and backward-compatible with `"system"`
-- [ ] Vitest/RTL tests in `src/components/ResourcesPanel.test.tsx` (and any related label tests) are updated and pass, verifying the single default option, dynamic label, absence of a separate `"System default"` option, and preserved profile-hiding behavior
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(032)` in the code wherever it lives in code
+- [x] Per-resource browser dropdown in `ResourcesPanel` (both new-link composer and inline resource editor) offers only `"default"` (labelled `"Default (<current global browser>)"`) plus the platform's specific browsers — `"System default"` is not offered as a second default option
+- [x] Settings → General → Default Browser continues to offer `"System default"` alongside the platform's specific browsers and persists `default_browser` as before
+- [x] Changing Settings → General → Default Browser immediately updates the `"Default (<current global browser>)"` label in `ResourcesPanel` and governs all links on `"default"`
+- [x] Backend `browser_resolver` and `platform` contracts stay green and backward-compatible with `"system"`
+- [x] Vitest/RTL tests in `src/components/ResourcesPanel.test.tsx` (and any related label tests) are updated and pass, verifying the single default option, dynamic label, absence of a separate `"System default"` option, and preserved profile-hiding behavior
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(032)` in the code wherever it lives in code
 
 ## Compromises allowed
 

@@ -47,10 +47,12 @@ const WORKSPACE: Workspace = {
 };
 
 const listeners = new Map<string, EventHandler>();
+let settingsStore: Record<string, string> = {};
 
 beforeEach(() => {
   vi.clearAllMocks();
   listeners.clear();
+  settingsStore = { default_browser: "chrome" };
   getVersionMock.mockResolvedValue("0.7.0");
   listenMock.mockImplementation(
     async (eventName: string, handler: EventHandler) => {
@@ -60,24 +62,34 @@ beforeEach(() => {
       };
     }
   );
-  invokeMock.mockImplementation(async (cmd: string) => {
-    switch (cmd) {
-      case "get_workspaces":
-        return [WORKSPACE];
-      case "get_settings":
-        return { default_browser: "chrome" };
-      case "get_all_workspace_times":
-        return { "ws-1": 0 };
-      case "get_workspace_time":
-        return 0;
-      case "get_resources":
-      case "get_tasks":
-      case "get_scripts":
-        return [];
-      default:
-        return undefined;
+  invokeMock.mockImplementation(
+    async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "get_workspaces":
+          return [WORKSPACE];
+        case "get_settings":
+          return { ...settingsStore };
+        case "update_setting": {
+          const key = args?.key;
+          const value = args?.value;
+          if (typeof key === "string" && typeof value === "string") {
+            settingsStore[key] = value;
+          }
+          return undefined;
+        }
+        case "get_all_workspace_times":
+          return { "ws-1": 0 };
+        case "get_workspace_time":
+          return 0;
+        case "get_resources":
+        case "get_tasks":
+        case "get_scripts":
+          return [];
+        default:
+          return undefined;
+      }
     }
-  });
+  );
 });
 
 describe("App global default browser wiring and fallback notice", () => {
@@ -102,7 +114,7 @@ describe("App global default browser wiring and fallback notice", () => {
     expect(toast.textContent).toMatch(/Settings → General/i);
   });
 
-  it("passes the hydrated global default browser into ResourcesPanel", async () => {
+  it("passes the hydrated global default browser into ResourcesPanel and updates it after changing Settings -> General", async () => {
     render(<App />);
 
     const addBtn = await screen.findByRole("button", { name: /Add resource/i });
@@ -110,7 +122,36 @@ describe("App global default browser wiring and fallback notice", () => {
 
     await waitFor(() => {
       const select = screen.getByRole("combobox") as HTMLSelectElement;
-      expect(select.options[0].text).toBe("Global default (Chrome)");
+      expect(select.options[0].text).toBe("Default (Chrome)");
+      expect(Array.from(select.options).map((o) => o.value)).not.toContain(
+        "system"
+      );
+    });
+
+    // Open Settings -> General and change Default Browser from Chrome to Firefox.
+    fireEvent.click(screen.getByRole("button", { name: /Settings/i }));
+    const globalSelect = (await screen.findByLabelText(
+      "Default Browser"
+    )) as HTMLSelectElement;
+    await waitFor(() => expect(globalSelect).toBeEnabled());
+    expect(globalSelect.value).toBe("chrome");
+    expect(Array.from(globalSelect.options).map((o) => o.text)).toContain(
+      "System default"
+    );
+
+    fireEvent.change(globalSelect, { target: { value: "firefox" } });
+    await waitFor(() => expect(settingsStore.default_browser).toBe("firefox"));
+
+    // Return to the workspace and verify the resource dropdown reflects the new Default Browser.
+    fireEvent.click(screen.getByText("Hub"));
+    const addBtnAfter = await screen.findByRole("button", {
+      name: /Add resource/i,
+    });
+    fireEvent.click(addBtnAfter);
+
+    await waitFor(() => {
+      const select = screen.getByRole("combobox") as HTMLSelectElement;
+      expect(select.options[0].text).toBe("Default (Firefox)");
     });
   });
 });

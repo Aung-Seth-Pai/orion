@@ -67,8 +67,11 @@ function availableBrowsers(): PreferredApp[] {
 function browserOptions(current: PreferredApp): PreferredApp[] {
   const available = availableBrowsers();
   const specific = available.filter((b) => b !== "default" && b !== "system");
-  const ordered: PreferredApp[] = ["default", "system", ...specific];
-  return ordered.includes(current) ? ordered : [current, ...ordered];
+  const ordered: PreferredApp[] = ["default", ...specific];
+  if (current === "system" || ordered.includes(current)) {
+    return ordered;
+  }
+  return [current, ...ordered];
 }
 
 /** Only explicit Chromium/Firefox choices support a browser profile. */
@@ -90,7 +93,7 @@ interface ResourcesPanelProps {
   timer: TimerController;
   /** Selects another workspace, used when jumping to an existing match. */
   onJumpToWorkspace: (id: string) => void;
-  /** Current app-wide Default Browser setting, used to label "Global default (...)". */
+  /** Current app-wide Default Browser setting, used to label "Default (...)". */
   defaultBrowser?: string;
   /** Opens the Share Export dialog pre-selected to this workspace. */
   onShareWorkspace?: (workspaceId: string) => void;
@@ -247,7 +250,11 @@ export default function ResourcesPanel({
     setType(res.type);
     setTitle(res.title);
     setTargetPath(displayTarget(res.targetPath));
-    setPreferredApp(res.preferredApp);
+    // Legacy resources saved with "system" are treated as "default" in the
+    // editor so "System default" is never offered as a competing default option.
+    setPreferredApp(
+      res.preferredApp === "system" ? "default" : res.preferredApp
+    );
     setProfileName(res.profileName ?? "");
     setSimilar([]);
     setDuplicate(null);
@@ -530,14 +537,12 @@ export default function ResourcesPanel({
                     {browserOptions(preferredApp).map((app) => (
                       <option key={app} value={app}>
                         {app === "default"
-                          ? `Global default (${browserLabel(effectiveGlobalBrowser)})`
-                          : app === "system"
-                            ? "System default"
-                            : `${browserLabel(app)}${
-                                availableBrowsers().includes(app)
-                                  ? ""
-                                  : " — not on this platform"
-                              }`}
+                          ? `Default (${browserLabel(effectiveGlobalBrowser)})`
+                          : `${browserLabel(app)}${
+                              availableBrowsers().includes(app)
+                                ? ""
+                                : " — not on this platform"
+                            }`}
                       </option>
                     ))}
                   </select>

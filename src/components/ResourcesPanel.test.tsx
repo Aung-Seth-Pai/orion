@@ -118,6 +118,17 @@ const WINDOWS_PLATFORM: PlatformInfo = {
   defaultShortcut: "CmdOrCtrl+Shift+O",
 };
 
+const MACOS_PLATFORM: PlatformInfo = {
+  os: "macos",
+  runnableScriptTypes: ["zsh", "bash", "python", "node"],
+  allScriptTypes: ["powershell", "cmd", "wsl_bash", "python", "node", "zsh", "bash"],
+  browsers: ["default", "system", "safari", "chrome", "edge", "firefox"],
+  terminalLabel: "Terminal",
+  fileManagerLabel: "Finder",
+  pathSeparator: "/",
+  defaultShortcut: "CmdOrCtrl+Alt+O",
+};
+
 beforeEach(async () => {
   vi.clearAllMocks();
   getResources.mockResolvedValue([]);
@@ -131,8 +142,8 @@ beforeEach(async () => {
 });
 
 describe("ResourcesPanel browser dropdown and profile field", () => {
-  it("labels default with the current global browser and offers System default then specific browsers", async () => {
-    render(
+  it("offers a single Default option labelled with the current global browser followed by platform browsers without System default", async () => {
+    const { rerender } = render(
       <ResourcesPanel
         workspace={WORKSPACE}
         onError={vi.fn()}
@@ -149,17 +160,75 @@ describe("ResourcesPanel browser dropdown and profile field", () => {
     const optionTexts = Array.from(select.options).map((o) => o.text);
     const optionValues = Array.from(select.options).map((o) => o.value);
 
-    expect(optionValues).toEqual(["default", "system", "chrome", "edge", "firefox"]);
+    expect(optionValues).toEqual(["default", "chrome", "edge", "firefox"]);
     expect(optionTexts).toEqual([
-      "Global default (Chrome)",
-      "System default",
+      "Default (Chrome)",
+      "Chrome",
+      "Edge",
+      "Firefox",
+    ]);
+    expect(optionValues).not.toContain("system");
+    expect(optionTexts).not.toContain("System default");
+
+    // Updating the global default browser immediately updates the Default (...) label.
+    rerender(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        defaultBrowser="system"
+      />
+    );
+    expect(select.options[0].text).toBe("Default (System default)");
+
+    rerender(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        defaultBrowser="firefox"
+      />
+    );
+    expect(select.options[0].text).toBe("Default (Firefox)");
+  });
+
+  it("includes Safari on macOS while keeping a single Default option", async () => {
+    invoke.mockResolvedValueOnce(MACOS_PLATFORM);
+    await loadPlatform();
+
+    render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        defaultBrowser="system"
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add resource/i }));
+    await waitFor(() => expect(getResources).toHaveBeenCalled());
+
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "default",
+      "safari",
+      "chrome",
+      "edge",
+      "firefox",
+    ]);
+    expect(Array.from(select.options).map((o) => o.text)).toEqual([
+      "Default (System default)",
+      "Safari",
       "Chrome",
       "Edge",
       "Firefox",
     ]);
   });
 
-  it("hides the profile field when on default or system without deleting the entered profile value", async () => {
+  it("hides the profile field when on default without deleting the entered profile value", async () => {
     render(
       <ResourcesPanel
         workspace={WORKSPACE}
@@ -183,11 +252,7 @@ describe("ResourcesPanel browser dropdown and profile field", () => {
     expect(profileInput).toBeInTheDocument();
     fireEvent.change(profileInput, { target: { value: "Profile 2" } });
 
-    // Switching to System default hides the field.
-    fireEvent.change(select, { target: { value: "system" } });
-    expect(screen.queryByPlaceholderText(/Profile/i)).not.toBeInTheDocument();
-
-    // Switching to Global default keeps it hidden.
+    // Switching back to Default hides the field.
     fireEvent.change(select, { target: { value: "default" } });
     expect(screen.queryByPlaceholderText(/Profile/i)).not.toBeInTheDocument();
 
@@ -196,7 +261,7 @@ describe("ResourcesPanel browser dropdown and profile field", () => {
     expect(screen.getByPlaceholderText(/Profile/i)).toHaveValue("Profile 2");
   });
 
-  it("preserves stored profileName when editing an existing link from Chrome to Global default", async () => {
+  it("preserves stored profileName when editing an existing link from Chrome to Default", async () => {
     const existing: Resource = {
       id: "res-1",
       workspaceId: WORKSPACE.id,
@@ -230,9 +295,16 @@ describe("ResourcesPanel browser dropdown and profile field", () => {
 
     const select = screen.getByRole("combobox") as HTMLSelectElement;
     expect(select.value).toBe("chrome");
+    expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "default",
+      "chrome",
+      "edge",
+      "firefox",
+    ]);
+    expect(select.options[0].text).toBe("Default (Firefox)");
     expect(screen.getByPlaceholderText(/Profile/i)).toHaveValue("Work");
 
-    // Switch to Global default (Firefox) -> profile field hides without wiping stored value.
+    // Switch to Default (Firefox) -> profile field hides without wiping stored value.
     fireEvent.change(select, { target: { value: "default" } });
     expect(screen.queryByPlaceholderText(/Profile/i)).not.toBeInTheDocument();
 
@@ -246,6 +318,104 @@ describe("ResourcesPanel browser dropdown and profile field", () => {
     expect(patch.preferredApp).toBe("default");
     // Must omit profileName so the stored DB value is NOT overwritten or deleted.
     expect(patch).not.toHaveProperty("profileName");
+  });
+
+  it("normalizes a legacy system preferredApp cleanly in the inline editor without offering System default", async () => {
+    const legacySystem: Resource = {
+      id: "res-legacy-sys",
+      workspaceId: WORKSPACE.id,
+      type: "link",
+      title: "Legacy System Link",
+      targetPath: "https://example.com",
+      preferredApp: "system",
+      profileName: "SavedProfile",
+      sortOrder: 0,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+    getResources.mockResolvedValue([legacySystem]);
+    updateResource.mockResolvedValue({
+      ...legacySystem,
+      preferredApp: "default",
+    });
+
+    render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        defaultBrowser="chrome"
+      />
+    );
+
+    await screen.findByText("Legacy System Link");
+    fireEvent.click(screen.getByTitle("Edit resource"));
+
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("default");
+    expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "default",
+      "chrome",
+      "edge",
+      "firefox",
+    ]);
+    expect(select.options[0].text).toBe("Default (Chrome)");
+    expect(screen.queryByPlaceholderText(/Profile/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(updateResource).toHaveBeenCalledTimes(1);
+    });
+    const [updatedId, patch] = updateResource.mock.calls[0];
+    expect(updatedId).toBe("res-legacy-sys");
+    expect(patch.preferredApp).toBe("default");
+    expect(patch).not.toHaveProperty("profileName");
+  });
+
+  it("preserves an unavailable cross-platform browser in the inline editor without offering System default", async () => {
+    const safariLink: Resource = {
+      id: "res-safari",
+      workspaceId: WORKSPACE.id,
+      type: "link",
+      title: "Apple Docs",
+      targetPath: "https://developer.apple.com",
+      preferredApp: "safari",
+      profileName: null,
+      sortOrder: 0,
+      createdAt: "2026-12-01T00:00:00Z",
+    };
+    getResources.mockResolvedValue([safariLink]);
+
+    render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        defaultBrowser="chrome"
+      />
+    );
+
+    await screen.findByText("Apple Docs");
+    fireEvent.click(screen.getByTitle("Edit resource"));
+
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("safari");
+    expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "safari",
+      "default",
+      "chrome",
+      "edge",
+      "firefox",
+    ]);
+    expect(Array.from(select.options).map((o) => o.text)).toEqual([
+      "Safari — not on this platform",
+      "Default (Chrome)",
+      "Chrome",
+      "Edge",
+      "Firefox",
+    ]);
   });
 });
 

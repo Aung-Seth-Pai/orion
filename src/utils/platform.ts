@@ -175,7 +175,7 @@ export function displayAccelerator(accelerator: string, separator = "+"): string
 export function browserLabel(app: string): string {
   switch (app) {
     case "default":
-      return "Global default";
+      return "Default";
     case "system":
       return "System default";
     case "safari":
