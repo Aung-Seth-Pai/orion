@@ -7,6 +7,7 @@
   `issues/027-script-secret-scanner-and-pack-encryption.md`
   `issues/029-conflict-merge-copy-encrypted-and-backup-import.md`
   `issues/030-unlinked-local-items-relinking-and-import-polish.md`
+  `issues/032-simplify-resource-browser-dropdown-to-single-default.md`
 
 ## What to build
 
