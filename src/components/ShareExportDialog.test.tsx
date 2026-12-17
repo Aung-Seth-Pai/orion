@@ -63,9 +63,9 @@ describe("ShareExportDialog", () => {
     expect(screen.getByLabelText(/Environment variable keys/i)).toBeChecked();
     expect(screen.getByLabelText(/Tasks/i)).not.toBeChecked();
 
-    expect(screen.getByLabelText(/Portable stubs/i)).toBeChecked();
-    expect(screen.getByLabelText(/Include full paths/i)).not.toBeChecked();
-    expect(screen.getByLabelText(/Exclude local items/i)).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Portable stubs" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Full paths" })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Exclude" })).not.toBeChecked();
 
     await waitFor(() => {
       expect(scanPackExport).toHaveBeenCalledWith(["ws-1"], true);
@@ -128,7 +128,7 @@ describe("ShareExportDialog", () => {
     fireEvent.click(screen.getByLabelText("Orion Core"));
     fireEvent.click(screen.getByLabelText(/Scripts/i));
     fireEvent.click(screen.getByLabelText(/Tasks/i));
-    fireEvent.click(screen.getByLabelText(/Exclude local items/i));
+    fireEvent.click(screen.getByRole("radio", { name: "Exclude" }));
 
     fireEvent.click(screen.getByRole("button", { name: /Export pack/i }));
 
@@ -257,6 +257,117 @@ describe("ShareExportDialog", () => {
       expect(screen.queryByText("Deploy Prod")).not.toBeInTheDocument();
     });
     expect(screen.queryByText("Sync Keys")).not.toBeInTheDocument();
+  });
+
+  it("renders the script secret warning directly beneath Scripts and before Env var keys and Tasks", async () => {
+    scanPackExport.mockResolvedValueOnce([
+      {
+        scriptId: "s1",
+        workspaceId: "ws-1",
+        scriptTitle: "Deploy Prod",
+        matches: [{ kind: "homePath" }],
+      },
+    ]);
+
+    render(
+      <ShareExportDialog
+        workspaces={WORKSPACES}
+        initialWorkspaceId="ws-1"
+        onCancel={vi.fn()}
+        onExported={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const warningBanner = await screen.findByRole("status", {
+      name: "Script secret warnings",
+    });
+    const scriptsCheckbox = screen.getByLabelText(/Scripts/i);
+    const envKeysCheckbox = screen.getByLabelText(/Environment variable keys/i);
+    const tasksCheckbox = screen.getByLabelText(/Tasks/i);
+
+    expect(
+      scriptsCheckbox.compareDocumentPosition(warningBanner) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      warningBanner.compareDocumentPosition(envKeysCheckbox) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      warningBanner.compareDocumentPosition(tasksCheckbox) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(scriptsCheckbox);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("status", { name: "Script secret warnings" })
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("switches Local folders & files via a 3-way segmented control showing only the active caption", async () => {
+    exportPackToFile.mockResolvedValueOnce("C:\\packs\\learn-guitar.orionpack");
+    const onExported = vi.fn();
+
+    render(
+      <ShareExportDialog
+        workspaces={WORKSPACES}
+        initialWorkspaceId="ws-1"
+        onCancel={vi.fn()}
+        onExported={onExported}
+        onError={vi.fn()}
+      />
+    );
+
+    const radioGroup = screen.getByRole("radiogroup", {
+      name: /Local folders & files/i,
+    });
+    const portableRadio = within(radioGroup).getByRole("radio", {
+      name: "Portable stubs",
+    });
+    const fullPathsRadio = within(radioGroup).getByRole("radio", {
+      name: "Full paths",
+    });
+    const excludeRadio = within(radioGroup).getByRole("radio", {
+      name: "Exclude",
+    });
+
+    // Only the active choice's caption is rendered beneath the segmented control.
+    expect(portableRadio).toBeChecked();
+    expect(screen.getByText(/hides your username/i)).toBeInTheDocument();
+    expect(screen.queryByText(/absolute local paths/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/web links only/i)).not.toBeInTheDocument();
+
+    fireEvent.click(fullPathsRadio);
+    expect(fullPathsRadio).toBeChecked();
+    expect(screen.getByText(/absolute local paths/i)).toBeInTheDocument();
+    expect(screen.queryByText(/hides your username/i)).not.toBeInTheDocument();
+
+    fireEvent.click(excludeRadio);
+    expect(excludeRadio).toBeChecked();
+    expect(screen.getByText(/web links only/i)).toBeInTheDocument();
+    expect(screen.queryByText(/absolute local paths/i)).not.toBeInTheDocument();
+
+    // Switch back to Full paths and submit to verify localPathMode payload.
+    fireEvent.click(fullPathsRadio);
+    fireEvent.click(screen.getByRole("button", { name: /Export pack/i }));
+
+    await waitFor(() => {
+      expect(onExported).toHaveBeenCalledWith("C:\\packs\\learn-guitar.orionpack");
+    });
+    expect(exportPackToFile).toHaveBeenCalledWith(
+      ["ws-1"],
+      {
+        includeScripts: true,
+        includeEnvKeys: true,
+        includeTasks: false,
+        localPathMode: "full_paths",
+      },
+      "Learn Guitar",
+      null
+    );
   });
 
   it("supports optional password encryption toggle with matching validation and submits password", async () => {

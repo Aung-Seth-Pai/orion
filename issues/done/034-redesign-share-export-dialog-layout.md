@@ -21,12 +21,12 @@ Update `ShareExportDialog.tsx` so that:
 
 ## Acceptance criteria
 
-- [ ] When `scan_pack_export` returns warnings and `Scripts` is checked, the warning banner renders directly beneath the `Scripts` checkbox (before `Environment variable keys` and `Tasks`), and disappears when `Scripts` is unchecked
-- [ ] The workspace multi-select checklist remains expanded and functional
-- [ ] *Local folders & files* renders as a compact 3-way segmented control (`Portable stubs`, `Full paths`, `Exclude`) showing one concise caption for the active choice, and still switches `localPathMode` cleanly
-- [ ] Visual section separation and scannable icons are present across the dialog groups using design-system tokens (no raw colors; passes `src/styles/no-raw-colours.test.ts`)
-- [ ] Regression tests in `src/components/ShareExportDialog.test.tsx` verify that the script warning appears directly after the `Scripts` checkbox (before `Tasks`) — failing before the fix — and that the 3-way local path control switches modes and preserves all defaults and encryption behavior
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(034)` in the code wherever it lives in code
+- [x] When `scan_pack_export` returns warnings and `Scripts` is checked, the warning banner renders directly beneath the `Scripts` checkbox (before `Environment variable keys` and `Tasks`), and disappears when `Scripts` is unchecked
+- [x] The workspace multi-select checklist remains expanded and functional
+- [x] *Local folders & files* renders as a compact 3-way segmented control (`Portable stubs`, `Full paths`, `Exclude`) showing one concise caption for the active choice, and still switches `localPathMode` cleanly
+- [x] Visual section separation and scannable icons are present across the dialog groups using design-system tokens (no raw colors; passes `src/styles/no-raw-colours.test.ts`)
+- [x] Regression tests in `src/components/ShareExportDialog.test.tsx` verify that the script warning appears directly after the `Scripts` checkbox (before `Tasks`) — failing before the fix — and that the 3-way local path control switches modes and preserves all defaults and encryption behavior
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(034)` in the code wherever it lives in code
 
 ## Compromises allowed
 
