@@ -392,14 +392,14 @@ export default function ImportPackDialog({
                   {conflictingWorkspaces.length > 0 && (
                     <div className="flex items-center gap-1.5">
                       <label
-                        htmlFor="import-apply-all-conflicts"
+                        htmlFor="import-apply-all-duplicates"
                         className="text-[11px] text-ink-muted"
                       >
-                        Apply to all conflicts
+                        Apply to all duplicates
                       </label>
                       <select
-                        id="import-apply-all-conflicts"
-                        aria-label="Apply to all conflicts"
+                        id="import-apply-all-duplicates"
+                        aria-label="Apply to all duplicates"
                         value={allConflictsValue}
                         onChange={(e) => {
                           const val = e.target.value as "" | ConflictAction;
@@ -458,13 +458,13 @@ export default function ImportPackDialog({
                                   </span>
                                   {ws.conflict && (
                                     <span className="rounded bg-caution/15 px-1.5 py-0.5 text-[10px] font-medium text-caution-ink">
-                                      Conflict
+                                      Duplicate
                                     </span>
                                   )}
                                 </label>
                                 {ws.conflict && (
                                   <select
-                                    aria-label={`Conflict action for ${ws.name}`}
+                                    aria-label={`Duplicate action for ${ws.name}`}
                                     value={action}
                                     disabled={!checked || importing}
                                     onChange={(e) =>

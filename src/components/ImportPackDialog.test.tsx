@@ -109,7 +109,7 @@ beforeEach(() => {
 });
 
 describe("ImportPackDialog", () => {
-  it("lists all workspaces checked by default, flags conflicts, and expands the scripts review list", () => {
+  it("lists all workspaces checked by default, flags duplicates, and expands the scripts review list", () => {
     render(
       <ImportPackDialog
         fileName="guitar.orionpack"
@@ -127,18 +127,19 @@ describe("ImportPackDialog", () => {
     expect(screen.getByText("guitar.orionpack")).toBeInTheDocument();
 
     const guitarCheckbox = screen.getByLabelText("Learn Guitar");
-    const conflictCheckbox = screen.getByLabelText("Existing Hub");
+    const duplicateCheckbox = screen.getByLabelText("Existing Hub");
     expect(guitarCheckbox).toBeChecked();
-    expect(conflictCheckbox).toBeChecked();
+    expect(duplicateCheckbox).toBeChecked();
 
-    // Conflict flag is shown clearly and defaults to Merge missing items.
-    expect(screen.getByText(/^Conflict$/i)).toBeInTheDocument();
-    const conflictSelect = screen.getByLabelText(
-      /Conflict action for Existing Hub/i
+    // Duplicate badge is shown clearly (without alarming "Conflict" copy) and defaults to Merge missing items.
+    expect(screen.getByText(/^Duplicate$/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^Conflict$/i)).not.toBeInTheDocument();
+    const duplicateSelect = screen.getByLabelText(
+      /Duplicate action for Existing Hub/i
     ) as HTMLSelectElement;
-    expect(conflictSelect.value).toBe("merge");
+    expect(duplicateSelect.value).toBe("merge");
     expect(
-      Array.from(conflictSelect.options).map((o) => [o.value, o.text])
+      Array.from(duplicateSelect.options).map((o) => [o.value, o.text])
     ).toEqual([
       ["merge", "Merge missing items"],
       ["copy", "Import as copy"],
@@ -156,7 +157,7 @@ describe("ImportPackDialog", () => {
     expect(screen.getByText("zsh")).toBeInTheDocument();
   });
 
-  it("submits per-workspace conflict choices (defaulting to merge) and supports Apply to all conflicts", async () => {
+  it("submits per-workspace duplicate choices (defaulting to merge) and supports Apply to all duplicates", async () => {
     const multiConflictPreview: PackPreview = {
       ...READY_PREVIEW,
       workspaces: [
@@ -192,31 +193,34 @@ describe("ImportPackDialog", () => {
     );
 
     const applyAll = screen.getByLabelText(
-      /Apply to all conflicts/i
+      /Apply to all duplicates/i
     ) as HTMLSelectElement;
+    expect(
+      screen.queryByLabelText(/Apply to all conflicts/i)
+    ).not.toBeInTheDocument();
     const existingSelect = screen.getByLabelText(
-      /Conflict action for Existing Hub/i
+      /Duplicate action for Existing Hub/i
     ) as HTMLSelectElement;
     const workSelect = screen.getByLabelText(
-      /Conflict action for Work Hub/i
+      /Duplicate action for Work Hub/i
     ) as HTMLSelectElement;
 
     expect(applyAll.value).toBe("merge");
     expect(existingSelect.value).toBe("merge");
     expect(workSelect.value).toBe("merge");
 
-    // Apply "copy" to all conflicts in one action.
+    // Apply "copy" to all duplicates in one action.
     fireEvent.change(applyAll, { target: { value: "copy" } });
     expect(existingSelect.value).toBe("copy");
     expect(workSelect.value).toBe("copy");
 
-    // Override a single conflict to "skip"; apply-all reflects mixed state.
+    // Override a single duplicate to "skip"; apply-all reflects mixed state.
     fireEvent.change(workSelect, { target: { value: "skip" } });
     expect(existingSelect.value).toBe("copy");
     expect(workSelect.value).toBe("skip");
     expect(applyAll.value).toBe("");
 
-    // Uncheck non-conflicting workspace? Keep all checked and confirm.
+    // Uncheck non-duplicate workspace? Keep all checked and confirm.
     fireEvent.click(screen.getByRole("button", { name: /Import/i }));
 
     await waitFor(() => {

@@ -12,10 +12,10 @@ Replace user-facing `"Conflict"` / `"conflicts"` copy in `ImportPackDialog.tsx` 
 
 ## Acceptance criteria
 
-- [ ] `ImportPackDialog.tsx` displays `"Duplicate"` (instead of `"Conflict"`) on workspaces whose name already exists, and labels the bulk action `"Apply to all duplicates"` (instead of `"Apply to all conflicts"`)
-- [ ] Backend IPC payloads (`conflictAction`, `ImportPackOptions`, `PackPreview`) remain unchanged
-- [ ] Regression tests in `src/components/ImportPackDialog.test.tsx` assert the `"Duplicate"` badge and `"Apply to all duplicates"` control (failing before the fix) and confirm merge/copy/skip submission works unchanged
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(035)` in the code wherever it lives in code
+- [x] `ImportPackDialog.tsx` displays `"Duplicate"` (instead of `"Conflict"`) on workspaces whose name already exists, and labels the bulk action `"Apply to all duplicates"` (instead of `"Apply to all conflicts"`)
+- [x] Backend IPC payloads (`conflictAction`, `ImportPackOptions`, `PackPreview`) remain unchanged
+- [x] Regression tests in `src/components/ImportPackDialog.test.tsx` assert the `"Duplicate"` badge and `"Apply to all duplicates"` control (failing before the fix) and confirm merge/copy/skip submission works unchanged
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(035)` in the code wherever it lives in code
 
 ## Compromises allowed
 
