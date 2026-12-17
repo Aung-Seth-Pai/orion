@@ -18,11 +18,11 @@ Update `EnvVarsModal.tsx` so that:
 
 ## Acceptance criteria
 
-- [ ] Clicking an existing variable row (e.g. an `Empty` variable) populates the `NAME` field with its key and focuses the `value` input, allowing immediate update on Enter or `+ Set`
-- [ ] Clicking the row's Show/Hide eye toggle or Delete button does not trigger row-selection edit
-- [ ] The `value` input field has `type="password"` by default and includes an accessible Show/Hide eye toggle that switches between `type="password"` and `type="text"`, resetting to masked after saving
-- [ ] Regression tests in `src/components/__tests__/EnvVarsModal.test.tsx` verify one-click row selection + focus on `value` + update, and verify the `value` input is masked by default and toggles visibility via its eye button (failing before the fix)
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(036)` in the code wherever it lives in code
+- [x] Clicking an existing variable row (e.g. an `Empty` variable) populates the `NAME` field with its key and focuses the `value` input, allowing immediate update on Enter or `+ Set`
+- [x] Clicking the row's Show/Hide eye toggle or Delete button does not trigger row-selection edit
+- [x] The `value` input field has `type="password"` by default and includes an accessible Show/Hide eye toggle that switches between `type="password"` and `type="text"`, resetting to masked after saving
+- [x] Regression tests in `src/components/__tests__/EnvVarsModal.test.tsx` verify one-click row selection + focus on `value` + update, and verify the `value` input is masked by default and toggles visibility via its eye button (failing before the fix)
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(036)` in the code wherever it lives in code
 
 ## Compromises allowed
 

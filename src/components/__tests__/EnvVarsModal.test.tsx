@@ -263,4 +263,130 @@ describe("EnvVarsModal (E10)", () => {
       expect(within(emptyItem).queryByText("Empty")).not.toBeInTheDocument();
     });
   });
+
+  it("populates NAME and focuses the value input when clicking an existing row, allowing immediate update on Enter", async () => {
+    renderModal();
+
+    const emptyItem = (await screen.findByText("EMPTY_FLAG")).closest("li")!;
+    const nameInput = screen.getByPlaceholderText("NAME");
+    const valueInput = screen.getByPlaceholderText("value");
+
+    fireEvent.click(screen.getByText("EMPTY_FLAG"));
+
+    expect(nameInput).toHaveValue("EMPTY_FLAG");
+    expect(valueInput).toHaveValue("");
+    expect(valueInput).toHaveFocus();
+
+    invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "set_env_var") {
+        return Promise.resolve({
+          id: "env-3",
+          workspaceId: args?.workspaceId,
+          envKey: args?.envKey,
+          envValue: args?.envValue,
+        });
+      }
+      return Promise.reject(new Error(`Unexpected command: ${cmd}`));
+    });
+
+    fireEvent.change(valueInput, { target: { value: "filled-via-click" } });
+    fireEvent.keyDown(valueInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("set_env_var", {
+        workspaceId: "ws-1",
+        envKey: "EMPTY_FLAG",
+        envValue: "filled-via-click",
+      });
+    });
+
+    expect(within(emptyItem).queryByText("Empty")).not.toBeInTheDocument();
+    expect(nameInput).toHaveValue("");
+    expect(valueInput).toHaveValue("");
+
+    // Clicking an existing secret row populates NAME and focuses value without leaking the secret into the input.
+    fireEvent.click(screen.getByText("API_KEY"));
+    expect(nameInput).toHaveValue("API_KEY");
+    expect(valueInput).toHaveValue("");
+    expect(valueInput).toHaveFocus();
+  });
+
+  it("does not trigger row-selection edit when clicking a row eye toggle or delete button", async () => {
+    renderModal();
+    await screen.findByText("API_KEY");
+
+    const nameInput = screen.getByPlaceholderText("NAME");
+    const valueInput = screen.getByPlaceholderText("value");
+
+    fireEvent.click(screen.getByRole("button", { name: "Show value for API_KEY" }));
+    expect(screen.getByText("= sk-live-secret-123")).toBeInTheDocument();
+    expect(nameInput).toHaveValue("");
+    expect(valueInput).not.toHaveFocus();
+
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "delete_env_var") return Promise.resolve();
+      return Promise.reject(new Error(`Unexpected command: ${cmd}`));
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete DATABASE_URL" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("delete_env_var", { id: "env-2" });
+    });
+    expect(nameInput).toHaveValue("");
+    expect(valueInput).not.toHaveFocus();
+  });
+
+  it("masks the value input by default, toggles visibility via its accessible eye button, and resets to masked after saving", async () => {
+    renderModal();
+    await screen.findByText("API_KEY");
+
+    const nameInput = screen.getByPlaceholderText("NAME");
+    const valueInput = screen.getByPlaceholderText("value");
+
+    expect(valueInput).toHaveAttribute("type", "password");
+
+    const showInputBtn = screen.getByRole("button", { name: "Show input value" });
+    expect(showInputBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(showInputBtn);
+
+    expect(valueInput).toHaveAttribute("type", "text");
+    const hideInputBtn = screen.getByRole("button", { name: "Hide input value" });
+    expect(hideInputBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(hideInputBtn);
+    expect(valueInput).toHaveAttribute("type", "password");
+    expect(screen.getByRole("button", { name: "Show input value" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+
+    // Reveal again, save a variable, and confirm the input re-masks after saving.
+    fireEvent.click(screen.getByRole("button", { name: "Show input value" }));
+    expect(valueInput).toHaveAttribute("type", "text");
+
+    invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "set_env_var") {
+        return Promise.resolve({
+          id: "env-5",
+          workspaceId: args?.workspaceId,
+          envKey: args?.envKey,
+          envValue: args?.envValue,
+        });
+      }
+      return Promise.reject(new Error(`Unexpected command: ${cmd}`));
+    });
+
+    fireEvent.change(nameInput, { target: { value: "NEW_SECRET" } });
+    fireEvent.change(valueInput, { target: { value: "top-secret-val" } });
+    fireEvent.click(screen.getByRole("button", { name: "Set" }));
+
+    await screen.findByText("NEW_SECRET");
+
+    expect(valueInput).toHaveAttribute("type", "password");
+    expect(screen.getByRole("button", { name: "Show input value" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+  });
 });
