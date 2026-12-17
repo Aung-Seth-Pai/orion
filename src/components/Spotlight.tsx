@@ -111,9 +111,6 @@ export default function Spotlight() {
   }, []);
 
   const openMain = useCallback(async () => {
-    // COMPROMISE(024): Real-desktop verification of Spotlight empty-Enter
-    // restoring and focusing the main window from tray, minimized, and
-    // background states is deferred to issues/031-real-desktop-qa-walkthrough-v070.md.
     try {
       await invoke("show_main");
     } catch {

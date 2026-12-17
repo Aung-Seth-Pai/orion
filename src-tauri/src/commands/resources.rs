@@ -706,10 +706,6 @@ pub fn link_resource_local_path_in_conn(
 /// Opens the native folder or file picker (chosen by resource type) parented to
 /// the main window, normalizes the chosen path through the existing resource
 /// update path, and returns the updated resource (or `None` if cancelled).
-///
-/// COMPROMISE(030): Real-desktop verification of the native folder/file picker
-/// for relinking unlinked items is deferred to
-/// `issues/031-real-desktop-qa-walkthrough-v070.md`.
 #[tauri::command]
 pub async fn link_resource_local_path(
     app: AppHandle,
@@ -1038,9 +1034,6 @@ pub async fn launch_resource(
                 return Err("Refusing to launch: URL contains invalid characters".into());
             }
 
-            // COMPROMISE(025): Real-desktop verification of global browser
-            // launch and uninstalled-browser fallback toast is deferred to
-            // issues/031-real-desktop-qa-walkthrough-v070.md.
             if let Err(e) = execute_link_launch(
                 url,
                 &target.preferred_app,

@@ -145,9 +145,6 @@ pub async fn scan_pack_export(
 /// Argon2id key derivation happens in that case. The pack is built (and
 /// encrypted, if requested) completely before touching the destination path so
 /// errors leave any existing file untouched.
-///
-/// COMPROMISE(026): Real-desktop verification of the native `.orionpack` save
-/// dialog is deferred to `issues/031-real-desktop-qa-walkthrough-v070.md`.
 #[tauri::command]
 pub async fn export_pack_to_file(
     app: AppHandle,

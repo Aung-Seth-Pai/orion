@@ -364,9 +364,6 @@ export default function ResourcesPanel({
     }
   }
 
-  // COMPROMISE(030): Real-desktop verification of the native folder/file picker
-  // for relinking unlinked items is deferred to
-  // issues/031-real-desktop-qa-walkthrough-v070.md.
   async function handleLinkLocalPath(id: string) {
     onError(null);
     setLinkingId(id);

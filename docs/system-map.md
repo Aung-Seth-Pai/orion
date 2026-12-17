@@ -1,10 +1,10 @@
 # System map: Orion
 
-Map of commit: `e4d32fcadf3f` · 2026-12-07 · maintained by /qa-plan, checked by check_map.py
+Map of commit: `a25af9069d2e` · 2026-12-14 · maintained by /qa-plan, checked by check_map.py
 
 ## Overview
 
-Orion is a local-first desktop workspace launcher and focus timer for Windows and macOS, built on Tauri v2 (React/TypeScript frontend + Rust/SQLite backend). It runs three webview windows (`main`, `spotlight`, `alert`) under a strict Content Security Policy, backed by a tray icon and a global shortcut. All user data lives in a single local SQLite database (`data.db`, including `sqlite-vec` embeddings) in the OS app data directory, with optional password-encrypted JSON backups written from Rust and locally cached MiniLM weights.
+Orion is a local-first desktop workspace launcher and focus timer for Windows and macOS, built on Tauri v2 (React/TypeScript frontend + Rust/SQLite backend). It runs three webview windows (`main`, `spotlight`, `alert`) under a strict Content Security Policy, backed by a tray icon and a global shortcut. All user data lives in a single local SQLite database (`data.db`, including `sqlite-vec` embeddings) in the OS app data directory, with optional password-encrypted JSON backups and privacy-safe `.orionpack` workspace packs written from Rust, and locally cached MiniLM weights. Release packaging is driven by GitHub Actions plus two stdlib Python CLIs in `scripts/`.
 
 ## How it connects
 
@@ -25,6 +25,14 @@ flowchart LR
   commands-facade --> commands-search
   commands-facade --> commands-timers
   commands-facade --> commands-backup
+  commands-facade --> workspace-packs
+  workspace-packs --> db
+  workspace-packs --> crypto
+  workspace-packs --> platform
+  workspace-packs --> commands-search
+  commands-backup --> workspace-packs
+  commands-search --> workspace-packs
+  commands-resources --> workspace-packs
   app-runtime --> db
   app-runtime --> platform
   commands-workspaces --> db
@@ -44,9 +52,11 @@ flowchart LR
   commands-backup --> app-runtime
   db --> sqlite[(data.db)]
   ai --> model[(MiniLM cache)]
+  workspace-packs --> pack[(.orionpack file)]
+  ci([GitHub Actions]) --> release-tooling
 ```
 
-Frontend code never writes to the filesystem directly (wildcard `plugin-fs` write grants are removed); it uses only Tauri plugins (`plugin-dialog` for confirm prompts, `plugin-clipboard-manager`, `plugin-notification`, `plugin-updater`) and typed Rust commands. Every OS-specific Rust call goes through `platform`.
+Frontend code never writes to the filesystem directly (wildcard `plugin-fs` write grants are removed); it uses only Tauri plugins (`plugin-dialog` for confirm prompts, `plugin-clipboard-manager`, `plugin-notification`, `plugin-updater`) and typed Rust commands. Every OS-specific Rust call goes through `platform`. `commands-search`, `commands-resources` and `commands-backup` lean on `workspace-packs` only for its pure rules (unlinked detection, pack classification); `release-tooling` never runs inside the app.
 
 ## User story paths
 
@@ -56,6 +66,11 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - **US4 Global quick search:** OS hotkey → `app-runtime` shows `Spotlight` → `ipc-api` → `commands-search` runs scoped SQL or `/ai` vector KNN via `ai` + `db`
 - **US5 Encrypted backup export/import:** `settings-and-overlays` (`DataSettingsTab`) collects password → `ipc-api` → `commands-backup` opens Rust save dialog, encrypts/decrypts via `crypto`, and writes file or runs atomic SQLite replacement in `db`
 - **US6 Mask workspace secrets:** `workspace-ui` (`EnvVarsModal`) fetches vars via `ipc-api` → `commands-workspaces`, masks stored values by default, and toggles visibility per row
+- **v0.7 US1–9 Spotlight quick-open:** `Spotlight` empty/whitespace Enter → `ipc-api` `show_main` → `app-runtime` (`focus_main` in `tray.rs`: unminimize/show/focus) → Spotlight hides
+- **v0.7 US10–25 Global default browser:** `GeneralSettingsTab` writes `default_browser` via `commands-backup` settings → `launch_resource` in `commands-resources` asks `browser_resolver` → `platform` launches; global browser not found → retry OS default + `orion-browser-fallback` event → `frontend-shell` caution toast
+- **v0.7 US26–48 Share export:** workspace header share icon or `DataSettingsTab` → `ShareExportDialog` (`scan_pack_export` warnings) → `export_pack_to_file` in `workspace-packs` builds the pack (optionally encrypted via `crypto`), then opens the Rust save dialog and writes atomically
+- **v0.7 US29–31, 49–75 Additive import:** `DataSettingsTab` file input → `ImportPackDialog` → `preview_workspace_pack` (read-only) → `import_workspace_pack` plans + applies in one SQLite transaction → background embedding via `commands-search` → `frontend-shell` reloads and selects the first imported workspace. Restore of a pack is refused in `commands-backup`
+- **v0.7 US76–82 Unlinked items:** `workspace-ui` (`ResourcesPanel`) uses `frontend-utils` `isUnlinkedResource` to dim and disable → *Link local path…* → `link_resource_local_path` native picker in `commands-resources`; `commands-search` routes unlinked hits to `open_workspace`
 
 ## Modules
 
@@ -65,14 +80,15 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 **Contract**
 - enforces a non-null strict CSP (`script-src 'self'`, no `unsafe-eval`, no remote origins, Tauri IPC `ipc:` / `http://ipc.localhost` allowed) and grants zero wildcard filesystem write permissions (`src-tauri/tests/security_config.rs::tauri_conf_enforces_non_null_strict_csp_without_remote_scripts_or_unsafe_eval`, `src-tauri/tests/security_config.rs::capabilities_contain_no_wildcard_filesystem_write_grants`)
-- enforces single instance, initializes SQLite before building `main`, `spotlight`, and `alert` windows, registers all 45 IPC commands, and hides `main` to tray on close: unverified
+- enforces single instance, initializes SQLite before building `main`, `spotlight`, and `alert` windows, registers all 50 IPC commands (45 + 5 v0.7 pack/relink commands), manages the per-session `BrowserFallbackTracker`, and hides `main` to tray on close: unverified
+- `focus_main` (behind `show_main`) unminimizes, shows and focuses `main` from tray-hidden, minimized or background states: unverified
 - registers the stored Spotlight shortcut at startup and falls back to the platform default if registration fails: unverified
 - `show_timer_alert` rejects text >200 chars, parks the frameless `alert` window in the platform notification corner without stealing focus, and stores `PendingAlert` so mount never misses an event: unverified
 
 **Side effects:** registers OS global shortcut and system tray icon, reads/writes app logs, migrates legacy `com.orion.cockpit` DB files on first run, mutates window visibility/position
 **Depends on:** db, platform, commands-facade · **Used by:** ipc-api (entry point), commands-backup
-**Not covered by tests:** real-desktop CSP visual rendering across 3 windows/4 themes, startup races, tray hide/restore, alert corner placement
-**If it breaks:** app quits instead of hiding to tray or hangs at launch → `lib.rs`; hotkey dead → `tray.rs`; timer alert blank or off-screen → `alert.rs`
+**Not covered by tests:** real-desktop CSP visual rendering across 3 windows/4 themes, startup races, tray hide/restore, alert corner placement, `focus_main` from each window state
+**If it breaks:** app quits instead of hiding to tray or hangs at launch → `lib.rs`; hotkey dead or empty-Enter leaves `main` hidden/behind → `tray.rs`; timer alert blank or off-screen → `alert.rs`
 
 ### commands-facade: thin IPC facade re-exporting all backend commands and shared models
 
@@ -80,11 +96,12 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 **Contract**
 - publicly re-exports all 44 original `#[tauri::command]` handlers plus `export_backup_to_file` from the six domain modules with unchanged names and `camelCase` JSON shapes (`src-tauri/tests/commands_contract.rs::all_44_backend_ipc_commands_remain_exported_on_commands_module`, `src-tauri/tests/security_config.rs::rust_backup_save_writes_plain_and_encrypted_files_and_leaves_disk_untouched_on_error`)
+- re-exports the five v0.7 commands (`export_pack_to_file`, `scan_pack_export`, `preview_workspace_pack`, `import_workspace_pack`, `link_resource_local_path`) with camelCase inputs/outputs (`src-tauri/tests/commands_contract.rs::export_pack_to_file_command_and_camel_case_options_contract`, `src-tauri/tests/commands_contract.rs::scan_pack_export_command_and_camel_case_warning_contract`, `src-tauri/tests/commands_contract.rs::preview_and_import_workspace_pack_commands_and_camel_case_contract`, `src-tauri/tests/commands_contract.rs::link_resource_local_path_command_and_camel_case_contract`)
 - `get_platform_info` reports the host OS, runnable/storable script types, browsers, labels, path separator, and default shortcut in `camelCase` (`src-tauri/tests/platform_contract.rs::runnable_script_types_are_a_subset_of_storable_types_and_match_platform_info`, `src-tauri/tests/commands_contract.rs::backup_export_inspect_import_and_platform_info_camel_case_contracts`)
 - `open_log_folder` creates the app log directory if missing and reveals it in the OS file manager: unverified
 
 **Side effects:** creates app log directory and invokes OS file manager via `platform`
-**Depends on:** commands-workspaces, commands-resources, commands-scripts, commands-search, commands-timers, commands-backup, platform · **Used by:** app-runtime, ipc-api
+**Depends on:** commands-workspaces, commands-resources, commands-scripts, commands-search, commands-timers, commands-backup, workspace-packs, platform · **Used by:** app-runtime, ipc-api
 **Not covered by tests:** `open_log_folder` OS invocation
 **If it breaks:** missing IPC command or JSON field mismatch with TypeScript → `commands/mod.rs` or `models.rs`
 
@@ -110,13 +127,15 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - validates link/folder CRUD, normalizes host-native local file paths to `file://` URLs while keeping folders native and rejecting directories as links, and supports scoped reorder and vector cleanup (`src-tauri/tests/commands_contract.rs::resources_crud_validation_normalization_suggestions_reorder_and_camel_case_contract`, `src-tauri/tests/platform_contract.rs::native_path_normalization_converts_local_files_preserves_urls_and_rejects_directories_as_links`)
 - detects exact duplicates across workspaces through path normalization and suggests keyword matches by title or target (`src-tauri/tests/commands_contract.rs::resources_crud_validation_normalization_suggestions_reorder_and_camel_case_contract`)
 - stores cross-platform preferred browsers verbatim and falls back to `"default"` when unavailable on the current OS (`src-tauri/tests/platform_contract.rs::unavailable_preferred_browsers_remain_storable_and_fall_back_to_system_default`)
+- `browser_resolver` decides each link launch: an explicit resource browser wins (profile honoured only then); `system` means OS default; `default` follows the global `default_browser` for http(s) only while `file://` uses the OS handler; a browser this OS can't launch falls back to OS default, flagged as a fallback only when it came from the global setting: unverified (inline unit tests in `browser_resolver.rs`)
+- when a global-sourced browser is not found, `launch_resource` retries with the OS default and emits `orion-browser-fallback` once per app session per browser; an explicit per-link browser that is not found returns the "not found" error unchanged: unverified (inline unit tests in `commands/resources.rs`)
 - `link_resource_local_path` chooses native folder vs. file picker by resource type, returns `None` on cancel without mutating, and normalizes chosen paths through `update_resource_in_conn` (`src-tauri/tests/commands_contract.rs::link_resource_local_path_command_and_camel_case_contract`)
 - `launch_resource` restricts links to `http://`, `https://`, or `file://` without `"` or NUL, refuses unlinked local items, and launches folders in file manager, terminal, or configured IDE via `platform`: unverified
 
-**Side effects:** reads/writes SQLite via `db`, queues vector indexing via `commands-search`, spawns external browsers/file managers/terminals/IDEs via `platform`
-**Depends on:** db, platform, commands-search · **Used by:** commands-facade, commands-backup
-**Not covered by tests:** end-to-end `launch_resource` process spawning; semantic suggestion ranking with real MiniLM vectors
-**If it breaks:** bad URL normalization or missing suggestions → `commands/resources.rs`; browser/IDE fails to open → `platform`
+**Side effects:** reads/writes SQLite via `db`, queues vector indexing via `commands-search`, spawns external browsers/file managers/terminals/IDEs via `platform`, opens native folder/file picker, emits `orion-browser-fallback` Tauri event
+**Depends on:** db, platform, commands-search, workspace-packs · **Used by:** commands-facade, commands-backup
+**Not covered by tests:** end-to-end `launch_resource` process spawning (real browser selection, fallback with a truly uninstalled browser); live native picker parenting; semantic suggestion ranking with real MiniLM vectors
+**If it breaks:** bad URL normalization or missing suggestions → `commands/resources.rs`; link opens in the wrong browser → `browser_resolver.rs`; fallback toast missing or repeated → `BrowserFallbackTracker` in `commands/resources.rs`; browser/IDE fails to open → `platform`
 
 ### commands-scripts: automation script CRUD and sandboxed script runner
 
@@ -141,7 +160,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - embeds items in the background on create/update, reindexes the whole database on `reindex_all`, queries 384-dim KNN for `/ai`, and clears `vec_items` when removing the AI model: unverified
 
 **Side effects:** reads/writes SQLite (`vec_items`) via `db`, triggers model download/inference/deletion via `ai`, spawns background Tokio tasks
-**Depends on:** db, ai · **Used by:** commands-facade, commands-workspaces, commands-resources, commands-scripts, commands-backup
+**Depends on:** db, ai, workspace-packs · **Used by:** commands-facade, commands-workspaces, commands-resources, commands-scripts, commands-backup, workspace-packs
 **Not covered by tests:** live MiniLM embedding + `/ai` semantic KNN integration tests (inline semantic tests are `#[ignore]`d)
 **If it breaks:** keyword search misses items or breaks escaping → `commands/search.rs`; `/ai` download/inference fails → `ai`
 
@@ -166,10 +185,11 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - exports and atomically imports encrypted (AES-256-GCM + Argon2id) and plaintext v1/v2 backups across all tables, prunes orphaned rows, clears `vec_items`, preserves cross-platform scripts verbatim with unrunnable summary, and leaves stored data untouched on wrong password or damaged input (`src-tauri/tests/backup_contract.rs::encrypted_backup_round_trips_full_database_with_aes_256_gcm_and_argon2id`, `src-tauri/tests/backup_contract.rs::wrong_password_and_damaged_backups_fail_before_touching_stored_data`, `src-tauri/tests/backup_contract.rs::accepts_plaintext_v1_backup_with_omitted_optional_fields_and_prunes_orphans`, `src-tauri/tests/backup_contract.rs::accepts_plaintext_v2_backup_and_round_trips_all_tables`, `src-tauri/tests/platform_contract.rs::cross_platform_scripts_are_stored_verbatim_on_import_and_reported_as_unrunnable`)
 - writes plaintext and encrypted backup files directly from Rust (`export_backup_to_file` / `write_backup_to_path`) and leaves disk untouched on validation/crypto errors (`src-tauri/tests/security_config.rs::rust_backup_save_writes_plain_and_encrypted_files_and_leaves_disk_untouched_on_error`)
 - reads/writes `app_settings` with key/value length bounds and resolves stored Spotlight shortcut with platform fallback (`src-tauri/tests/commands_contract.rs::settings_read_write_validation_and_spotlight_shortcut_contract`)
+- Restore classifies the file first and refuses plaintext or encrypted `.orionpack` files with guidance to use *Import shared pack…*, leaving the database untouched (`src-tauri/tests/pack_contract.rs::full_backup_restore_refuses_plaintext_and_encrypted_packs_with_guidance_without_touching_db`)
 - `set_spotlight_shortcut` restores the previous OS hotkey if registration fails; `toggle_autostart` / `launch_on_startup` updates OS autolaunch: unverified
 
 **Side effects:** atomic SQLite transactions via `db`, native save dialog + filesystem write, OS autostart registration, global shortcut registration via `app-runtime`
-**Depends on:** db, crypto, platform, app-runtime, commands-workspaces, commands-resources, commands-scripts, commands-search · **Used by:** commands-facade
+**Depends on:** db, crypto, platform, app-runtime, commands-workspaces, commands-resources, commands-scripts, commands-search, workspace-packs · **Used by:** commands-facade
 **Not covered by tests:** live native save dialog cancellation, OS autostart registration, live hotkey conflict rollback
 **If it breaks:** backup save/import fails → `commands/backup.rs` or `crypto`; hotkey or autostart fails → `commands/backup.rs` or `tray.rs`
 
@@ -184,8 +204,8 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - previews packs and full personal backups read-only via `preview_workspace_pack` (up-front `needsPassword` detection, trimmed case-insensitive conflicts, item counts, script list), applies additive imports atomically via `import_workspace_pack` with `merge` (default, deduplicating resources/stubs, scripts, env vars keeping existing values, and tasks while preserving workspace style and appending sort orders), `copy` (lowest free numeric suffix), and `skip`, plus encrypted unsealing and additive full-backup import retaining env var values, and queues newly imported workspaces, resources, and scripts for background semantic embedding (`src-tauri/tests/pack_contract.rs::preview_detects_case_insensitive_trimmed_conflicts_item_counts_and_scripts_list`, `src-tauri/tests/pack_contract.rs::additive_import_validates_rows_skips_invalid_items_preserves_unknown_scripts_mints_fresh_ids_and_appends_sort_order`, `src-tauri/tests/pack_contract.rs::additive_import_rolls_back_atomically_on_forced_database_failure`, `src-tauri/tests/pack_contract.rs::merge_deduplicates_all_item_kinds_and_stubs_preserves_existing_data_and_appends_sort_order`, `src-tauri/tests/pack_contract.rs::copy_mode_assigns_lowest_free_numeric_suffix_case_insensitively_and_appends_workspace`, `src-tauri/tests/pack_contract.rs::encrypted_pack_and_encrypted_backup_prompt_for_password_reject_wrong_password_and_import_cleanly`, `src-tauri/tests/pack_contract.rs::additive_full_backup_import_retains_env_values_and_preserves_existing_values_on_merge`, `src-tauri/tests/pack_contract.rs::pack_import_collects_and_indexes_imported_workspaces_resources_and_scripts_for_semantic_search`, `src-tauri/tests/commands_contract.rs::preview_and_import_workspace_pack_commands_and_camel_case_contract`, `src-tauri/tests/commands_contract.rs::pack_import_conflict_action_merge_copy_and_full_backup_camel_case_contract`)
 
 **Side effects:** opens native `.orionpack` save dialog, performs atomic sibling-temp file writes, and executes atomic SQLite transactions in Rust
-**Depends on:** db, crypto, platform · **Used by:** commands-facade, commands-backup
-**Not covered by tests:** live native `.orionpack` save dialog interaction on desktop
+**Depends on:** db, crypto, platform, commands-search · **Used by:** commands-facade, commands-backup, commands-resources, commands-search
+**Not covered by tests:** live native `.orionpack` save dialog interaction on desktop; a pack exported on macOS and imported on Windows (and the reverse) end to end; very large packs near the size limit through the UI
 **If it breaks:** stub path leaks or unlinked detection → `path_portability.rs`; false/missed secret warnings → `secret_scanner.rs`; pack JSON schema, classification, or encryption → `pack_codec.rs`; additive preview/validation/apply → `import_planner.rs`; save dialog or IPC wiring → `commands/packs.rs`
 
 ### db: SQLite database setup, versioned migrations, and vector extension
@@ -210,6 +230,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - on Windows, `open_url_default` validates `http://`/`https://`/`file://` URLs (accepting `&`, `|`, `^`, `%`) and launches via `open::that_detached` (`ShellExecuteExW`) without `cmd /C start` (`src-tauri/tests/windows_launcher_security.rs::windows_platform_source_never_uses_cmd_start_or_unescaped_cmd_fallback_for_launchers`, `src-tauri/tests/windows_launcher_security.rs::default_url_validation_accepts_query_and_shell_metacharacters_and_rejects_disallowed_schemes`)
 - on Windows, `spawn_ide` resolves executables via `PATH`/`PATHEXT` (skipping directories and resolving extensionless `.cmd` shims), spawns `.exe`/`.com` directly, isolates `.cmd`/`.bat` shims in env vars under `cmd.exe /D /V:OFF /S /C` without command injection, and rejects shell-injected/invalid inputs (`src-tauri/tests/windows_launcher_security.rs::direct_exe_ide_launch_never_invokes_cmd_and_preserves_metacharacters_in_target_path`, `src-tauri/tests/windows_launcher_security.rs::cmd_shim_ide_launch_isolates_shim_and_target_in_env_vars_without_interpolating_into_cmd_line`, `src-tauri/tests/windows_launcher_security.rs::cmd_shim_execution_handles_ampersand_pipe_caret_percent_and_spaces_without_command_injection`, `src-tauri/tests/windows_launcher_security.rs::spawn_ide_rejects_shell_injected_command_without_executing_cmd_fallback`, `src-tauri/tests/windows_launcher_security.rs::ide_launch_rejects_missing_commands_and_invalid_control_or_quote_characters`, `src-tauri/tests/windows_launcher_security.rs::pathext_resolution_respects_path_and_pathext_precedence_and_skips_directories`)
 - spawns specific browsers with profiles, file managers, terminals, and script interpreters (including WSL path/`WSLENV` translation) on Windows and macOS: unverified
+- accepts `system` as a storable browser and offers it per platform, with every offered set inside the storable set (`src-tauri/tests/platform_contract.rs::system_browser_is_storable_offered_and_offered_sets_stay_within_storable_set`)
 
 **Side effects:** spawns OS processes (`ShellExecuteExW`, `explorer.exe`, `wt`, `/usr/bin/open`, browsers, IDEs, interpreters), reads `LOCALAPPDATA`, `APPDATA`, `HOME`, `PATH`, `PATHEXT`, `WSLENV`
 **Depends on:** nothing · **Used by:** app-runtime, commands-facade, commands-resources, commands-scripts, commands-backup
@@ -251,10 +272,11 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - ticks per-workspace stopwatches and Pomodoros independently across workspace switches, skips logging sessions <1s, logs partial Pomodoro stops without completion alerts, and cancels running timers on workspace deletion (`src/components/__tests__/App.timer.characterization.test.tsx::keeps per-workspace stopwatches ticking independently across workspace switches and logs durations on stop`, `src/components/__tests__/App.timer.characterization.test.tsx::does not log a timer session when stopped in under one second`, `src/components/__tests__/App.timer.characterization.test.tsx::logs partial elapsed seconds when stopping a Pomodoro early without triggering completion feedback`, `src/components/__tests__/App.timer.characterization.test.tsx::cancels a workspace's running Pomodoro when that workspace is deleted so it never logs as an orphan`)
 - on Pomodoro completion (even in background), logs full duration, plays two-tone Web Audio beep, requests alert window + native toast, shows a 6s in-app toast, surfaces alert-window failures in error banner, and treats native toast failures as non-fatal (`src/components/__tests__/App.timer.characterization.test.tsx::completes a Pomodoro in the background across workspace switches, logs time, plays beep, requests alert window, and shows auto-dismissing toast`, `src/components/__tests__/App.timer.characterization.test.tsx::surfaces alert window failure in the error banner while treating native toast failure as non-fatal`)
 - hydrates the global Default Browser setting into `ResourcesPanel`, refreshes it after Settings changes, and displays a caution fallback toast pointing to Settings → General on `orion-browser-fallback` (`src/App.browser-fallback.test.tsx::displays a fallback toast pointing to Settings -> General when orion-browser-fallback arrives`, `src/App.browser-fallback.test.tsx::passes the hydrated global default browser into ResourcesPanel and updates it after changing Settings -> General`)
+- opens `ShareExportDialog` pre-selected to the workspace whose share icon was clicked and toasts the saved path; after a pack import it reloads workspaces and selects the first imported one (`src/App.share-workspace.test.tsx::opens ShareExportDialog pre-selected to the active workspace and shows a toast on export`, `src/App.share-workspace.test.tsx::reloads workspaces and selects the first imported workspace after completing a shared pack import`)
 
-**Side effects:** reads/writes `localStorage`, schedules `setInterval`/`setTimeout`, plays Web Audio beep, listens for `orion-select-workspace` Tauri events, invokes OS notifications
+**Side effects:** reads/writes `localStorage`, schedules `setInterval`/`setTimeout`, plays Web Audio beep, listens for `orion-select-workspace` and `orion-browser-fallback` Tauri events, invokes OS notifications
 **Depends on:** ipc-api, workspace-ui, settings-and-overlays, frontend-utils · **Used by:** nothing (entry point)
-**Not covered by tests:** live Web Audio playback under strict CSP, webview label routing, optimistic workspace rename/reorder rollback
+**Not covered by tests:** live Web Audio playback under strict CSP, webview label routing, optimistic workspace rename/reorder rollback, two toasts arriving together (fallback + export share one slot)
 **If it breaks:** timers stop ticking or double-log → `App.tsx`; missing Pomodoro sound/alert → `notify.ts`; wrong window rendered → `App.tsx`
 
 ### ipc-api: typed TypeScript wrappers for Tauri commands
@@ -263,7 +285,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 **Contract**
 - `exportBackupToFile` delegates save dialog and file writing to Rust `export_backup_to_file` without `plugin-fs` or frontend save dialog, returning `null` on cancel; `exportAllData` stays bound to `export_all_data` (`src/api/settings.test.ts::delegates save dialog and file writing to Rust export_backup_to_file without plugin-fs`, `src/api/settings.test.ts::returns null when the Rust save dialog is cancelled`, `src/api/settings.test.ts::keeps exportAllData calling export_all_data for E3 compatibility`)
-- exposes typed async wrappers matching all remaining Rust `#[tauri::command]` names and payload shapes: unverified
+- exposes typed async wrappers matching all remaining Rust `#[tauri::command]` names and payload shapes, including `src/api/packs.ts` and `linkResourceLocalPath`: unverified (exercised only through mocked component tests)
 
 **Side effects:** Tauri IPC calls (`invoke`) only (no direct filesystem writes)
 **Depends on:** frontend-shell (types) · **Used by:** frontend-shell, workspace-ui, settings-and-overlays
@@ -285,8 +307,8 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 **Side effects:** invokes `ipc-api`, writes to OS clipboard, shows native confirm dialogs
 **Depends on:** ipc-api, frontend-utils · **Used by:** frontend-shell
-**Not covered by tests:** `ResourcesPanel`, `ScriptsSection`, `TasksSection`, `TimerWidget`, workspace creation/deletion/reordering in `Sidebar`
-**If it breaks:** resource/script/task UI broken or stale → corresponding component in `src/components/`; env secrets visible on screen → `EnvVarsModal.tsx`
+**Not covered by tests:** `ScriptsSection`, `TasksSection`, `TimerWidget`, resource create/delete/reorder in `ResourcesPanel`, workspace creation/deletion/reordering in `Sidebar`, the header share icon in isolation
+**If it breaks:** resource/script/task UI broken or stale → corresponding component in `src/components/`; env secrets visible on screen → `EnvVarsModal.tsx`; unlinked row launchable or a valid path shown Unlinked → `isUnlinkedResource` in `frontend-utils`
 
 ### settings-and-overlays: modular Settings tabs, backup dialogs, Spotlight, and TimerAlert
 
@@ -297,13 +319,16 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 - `GeneralSettingsTab` hydrates preferences, rolls back failed startup/theme/shortcut writes, clamps Pomodoro duration (1–180), debounces path saves by 500ms with flush on Enter/unmount, and exposes log-folder/updater actions (`src/components/__tests__/SettingsView.characterization.test.tsx::hydrates settings and persists startup toggle with rollback on error`, `src/components/__tests__/SettingsView.characterization.test.tsx::clamps pomodoro duration on blur and Enter and exposes log/update actions`, `src/components/__tests__/SettingsView.characterization.test.tsx::debounces path saves by 500ms, trims values, and rolls back on save failure`, `src/components/__tests__/SettingsView.characterization.test.tsx::flushes debounced path edits immediately on Enter without double-saving`, `src/components/__tests__/SettingsView.characterization.test.tsx::flushes pending debounced path edits on unmount`, `src/components/__tests__/SettingsView.characterization.test.tsx::updates the Spotlight shortcut and rolls back when backend rejects a conflict`, `src/components/__tests__/SettingsView.characterization.test.tsx::switches themes immediately, persists to settings, and rolls back on failure`)
 - `AiSearchSettingsTab` downloads/rebuilds the semantic index with resumable errors, warns on unindexed items, and confirms before removing the model (`src/components/__tests__/SettingsView.characterization.test.tsx::downloads and builds the semantic index and reports resumable errors`, `src/components/__tests__/SettingsView.characterization.test.tsx::warns on unindexed items and confirms before removing the AI model`)
 - `DataSettingsTab` + `ExportPasswordDialog` default to encrypted export via `exportBackupToFile`, handle cancel/errors, detect encrypted imports, allow retrying wrong passwords without re-picking, report cross-platform unrunnable scripts, and dismiss on Cancel/Escape (`src/components/ExportPasswordDialog.test.tsx::offers encryption by default`, `src/components/ExportPasswordDialog.test.tsx::will not export until the two passwords match`, `src/components/ExportPasswordDialog.test.tsx::warns plainly when encryption is turned off, and sends no password`, `src/components/__tests__/SettingsView.characterization.test.tsx::exports encrypted and plaintext backups via exportBackupToFile and handles cancel/errors`, `src/components/__tests__/SettingsView.characterization.test.tsx::imports a plaintext backup after confirmation and reports cross-platform unrunnable scripts`, `src/components/__tests__/SettingsView.characterization.test.tsx::imports an encrypted backup and lets the user retry a wrong password without re-picking the file`, `src/components/__tests__/SettingsView.characterization.test.tsx::dismisses the import confirmation dialog on Cancel or Escape without importing`)
+- `GeneralSettingsTab` Default Browser starts at System default, offers System default + Chrome/Edge/Firefox (+ Safari on macOS), persists `default_browser`, and rolls back on failure (`src/components/settings/GeneralSettingsTab.test.tsx::defaults to System default when unset and offers only Windows browsers on Windows`, `src/components/settings/GeneralSettingsTab.test.tsx::offers Safari in addition to the other browsers on macOS`, `src/components/settings/GeneralSettingsTab.test.tsx::hydrates stored default_browser, persists changes, and rolls back on failure`)
+- `DataSettingsTab` shows separate Personal Backup and Share Workspaces sections, opening `ImportPackDialog` and `ShareExportDialog` from their own buttons (`src/components/settings/DataSettingsTab.test.tsx::renders distinct Personal Backup and Share Workspaces sections with separate actions`, `src/components/settings/DataSettingsTab.test.tsx::opens ImportPackDialog from Import shared pack… and notifies onPackImported with firstWorkspaceId`, `src/components/settings/DataSettingsTab.test.tsx::opens ShareExportDialog from Export selected… and reports saved pack path`)
+- `ShareExportDialog` defaults Scripts and Env var keys on, Tasks off, Portable stubs; requires one workspace; passes a suggested name only for single-select; shows refreshed non-blocking secret warnings; closes quietly on cancel; supports optional matching-password encryption (`src/components/ShareExportDialog.test.tsx::initializes with Scripts and Env var keys checked, Tasks unchecked, and Portable stubs selected`, `src/components/ShareExportDialog.test.tsx::disables export until at least one workspace is selected and submits single-select with suggested name`, `src/components/ShareExportDialog.test.tsx::displays non-blocking secret-scan warnings and refreshes them when selection or scripts toggle changes`, `src/components/ShareExportDialog.test.tsx::closes quietly on save-dialog cancel and surfaces backend errors`, `src/components/ShareExportDialog.test.tsx::supports optional password encryption toggle with matching validation and submits password`)
 - `ImportPackDialog` prompts up front for passwords on encrypted packs/backups with inline wrong-password errors, defaults conflicts to *Merge missing items* alongside *Import as copy*, *Skip*, and *Apply to all conflicts*, expands the scripts review list, and shows the post-import summary (`src/components/ImportPackDialog.test.tsx::lists all workspaces checked by default, flags conflicts, and expands the scripts review list`, `src/components/ImportPackDialog.test.tsx::submits per-workspace conflict choices (defaulting to merge) and supports Apply to all conflicts`, `src/components/ImportPackDialog.test.tsx::prompts for password up front on encrypted files, reports wrong password inline, and unlocks for import`, `src/components/ImportPackDialog.test.tsx::cancels on Cancel or Escape without importing`)
 - `Spotlight` opens the main window on empty/whitespace Enter, ignores bare scope prefixes, navigates/executes/dismisses results, and routes unlinked resource hits to `open_workspace` without launching or duplicate React keys (`src/components/Spotlight.test.tsx::opens the main window and hides Spotlight when pressing Enter on an empty search`, `src/components/Spotlight.test.tsx::preserves search results, arrow navigation, Enter execution, and Escape dismissal`, `src/components/Spotlight.test.tsx::opens the owning workspace without launching when selecting an unlinked resource alongside its workspace`)
 - `TimerAlert` loads pending/emitted alerts and auto-dismisses after 8s: unverified
 
 **Side effects:** triggers debounced settings writes, native confirm/file pickers, auto-updater checks, Tauri window events (`emitTo`/`listen`), document body transparency override
 **Depends on:** ipc-api, frontend-utils · **Used by:** frontend-shell
-**Not covered by tests:** `Spotlight.tsx`, `TimerAlert.tsx`, live updater download/install flow
+**Not covered by tests:** `TimerAlert.tsx`, live updater download/install flow, Spotlight focus/hide on a real desktop, the real file picker feeding `ImportPackDialog`
 **If it breaks:** General/AI/Data settings broken → `src/components/settings/*.tsx`; quick search stuck → `Spotlight.tsx`; alert stuck open → `TimerAlert.tsx`
 
 ### frontend-utils: pure helpers for platform info, paths, reorder, themes, and constellations
@@ -320,3 +345,19 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 **Depends on:** nothing · **Used by:** frontend-shell, workspace-ui, settings-and-overlays
 **Not covered by tests:** `useDragReorder` DOM drag-and-drop hook events
 **If it breaks:** garbled file paths → `paths.ts`; wrong OS labels/shortcuts → `platform.ts`; theme flashes on startup → `theme.ts`
+
+
+### release-tooling: version bumping, release preflight, bundle verification, checksums, and release assets (CI only)
+
+**Files:** `scripts/release_version.py`, `scripts/release_verify.py`
+
+**Contract**
+- `release_version.py bump <X.Y.Z[-pre]>` updates all five version-bearing manifests preserving formatting and line endings, and rejects a leading `v` or malformed semver without touching files (`tests/test_release_version.py::test_bump_accepts_stable_and_prerelease_semver_and_preserves_formatting_and_line_endings`, `tests/test_release_version.py::test_bump_rejects_leading_v_and_malformed_semver_without_touching_files`)
+- `preflight <vX.Y.Z>` rejects malformed tags, names the single drifting manifest, and checks `RELEASE_NOTES.md` line 1 matches the tag; the live repo passes it (`tests/test_release_version.py::test_preflight_rejects_malformed_tags`, `tests/test_release_version.py::test_preflight_fails_with_clear_diagnostics_when_any_single_manifest_drifts`, `tests/test_release_version.py::test_preflight_validates_release_notes_missing_empty_stale_and_prefix_collision`, `tests/test_release_version.py::test_live_repo_is_synced_and_passes_preflight`)
+- `release_verify.py verify-macos` / `verify-windows` fail on missing or empty installers, failed signature check, stray macOS updater artifacts, or an updater JSON with the wrong version, missing Windows target or any darwin entry (`tests/test_release_verify.py::test_verify_macos_fails_when_signature_verifier_exits_non_zero`, `tests/test_release_verify.py::test_verify_macos_fails_when_unexpected_updater_tarball_or_sig_exists`, `tests/test_release_verify.py::test_verify_windows_fails_on_updater_json_missing_invalid_or_version_mismatch`, `tests/test_release_verify.py::test_verify_windows_fails_when_any_macos_darwin_platform_entry_exists`)
+- `checksums` writes deterministic sorted lowercase SHA-256 lines; asset download strips auth on cross-host redirects and upload clobbers an existing asset (`tests/test_release_verify.py::test_checksums_writes_deterministic_lowercase_two_space_sorted_lf_output`, `tests/test_release_verify.py::test_download_release_asset_paginates_strips_auth_on_cross_host_redirect_and_writes_file`, `tests/test_release_verify.py::test_upload_release_asset_clobbers_existing_asset_and_uploads_file_bytes`)
+
+**Side effects:** rewrites manifest files (bump), writes `GITHUB_OUTPUT` and checksum files, runs `codesign`, makes HTTPS calls to the GitHub Releases API using `GITHUB_TOKEN`
+**Depends on:** nothing (stdlib Python) · **Used by:** `.github/workflows/` release and test-build pipelines (outside the app)
+**Not covered by tests:** a real signed release end to end (verified once live in issue 023, not repeatable in CI); GitHub API rate limiting
+**If it breaks:** release stops at Stage 1 → `release_version.py preflight` (usually version drift or RELEASE_NOTES line 1); Stage 4 fails after build → `release_verify.py`

@@ -15,9 +15,6 @@ pub use crate::platform::DEFAULT_SPOTLIGHT_SHORTCUT;
 pub const SPOTLIGHT_SHORTCUT_KEY: &str = "spotlight_shortcut";
 
 pub(crate) fn focus_main(app: &AppHandle) {
-    // COMPROMISE(024): Real-desktop verification of Spotlight empty-Enter
-    // restoring and focusing the main window from tray, minimized, and
-    // background states is deferred to issues/031-real-desktop-qa-walkthrough-v070.md.
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();

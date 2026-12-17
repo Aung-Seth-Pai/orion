@@ -329,9 +329,6 @@ function MainShell() {
   }, []);
 
   useEffect(() => {
-    // COMPROMISE(025): Real-desktop verification of global browser launch and
-    // uninstalled-browser fallback toast is deferred to
-    // issues/031-real-desktop-qa-walkthrough-v070.md.
     const unlisten = listen<BrowserFallbackPayload>(
       "orion-browser-fallback",
       (event) => {
