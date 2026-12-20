@@ -12,10 +12,10 @@ Rename the Personal Backup destructive restore button (and its card heading/copy
 
 ## Acceptance criteria
 
-- [ ] Under Settings → Data → **Personal Backup**, the destructive restore button reads `"Restore backup…"` instead of `"Import data…"`
-- [ ] Under Settings → Data → **Share Workspaces**, the additive import button remains `"Import shared pack…"`
-- [ ] Regression tests in `src/components/settings/DataSettingsTab.test.tsx` and `src/components/__tests__/SettingsView.characterization.test.tsx` verify the `"Restore backup…"` button label (failing before the fix) and confirm the full restore flow still works end to end
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(033)` in the code wherever it lives in code
+- [x] Under Settings → Data → **Personal Backup**, the destructive restore button reads `"Restore backup…"` instead of `"Import data…"`
+- [x] Under Settings → Data → **Share Workspaces**, the additive import button remains `"Import shared pack…"`
+- [x] Regression tests in `src/components/settings/DataSettingsTab.test.tsx` and `src/components/__tests__/SettingsView.characterization.test.tsx` verify the `"Restore backup…"` button label (failing before the fix) and confirm the full restore flow still works end to end
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(033)` in the code wherever it lives in code
 
 ## Compromises allowed
 

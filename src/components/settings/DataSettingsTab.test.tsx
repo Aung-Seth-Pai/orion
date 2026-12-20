@@ -31,6 +31,7 @@ vi.mock("../../api/packs", async () => {
   };
 });
 
+import { importData, inspectBackup } from "../../api/settings";
 import DataSettingsTab from "./DataSettingsTab";
 
 const WORKSPACES: Workspace[] = [
@@ -70,7 +71,13 @@ describe("DataSettingsTab Personal Backup and Share Workspaces split", () => {
     expect(
       screen.getByRole("button", { name: "Export data backup" })
     ).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Import data…" })).toBeEnabled();
+    expect(screen.getByText("Restore backup")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Restore backup…" })
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Import data…" })
+    ).not.toBeInTheDocument();
 
     expect(
       screen.getByRole("button", { name: "Export selected…" })
@@ -78,6 +85,95 @@ describe("DataSettingsTab Personal Backup and Share Workspaces split", () => {
     expect(
       screen.getByRole("button", { name: "Import shared pack…" })
     ).toBeEnabled();
+  });
+
+  it("restores a personal backup from Restore backup… after confirmation and surfaces pack-refusal errors", async () => {
+    const onDataReplaced = vi.fn();
+    const onError = vi.fn();
+    const backupPayload = JSON.stringify({ version: 2, workspaces: [] });
+    const backupFile = new File([backupPayload], "orion_backup.json", {
+      type: "application/json",
+    });
+    if (typeof backupFile.text !== "function") {
+      Object.defineProperty(backupFile, "text", {
+        value: () => Promise.resolve(backupPayload),
+      });
+    }
+
+    vi.mocked(inspectBackup).mockResolvedValueOnce({ encrypted: false });
+    vi.mocked(importData).mockResolvedValueOnce({
+      workspaces: 1,
+      resources: 2,
+      scripts: 0,
+      timerLogs: 0,
+      tasks: 0,
+      envVars: 0,
+      unrunnableScripts: [],
+      unrunnableCount: 0,
+      unrunnableTypes: [],
+    });
+
+    const { container } = render(
+      <DataSettingsTab
+        onError={onError}
+        onDataReplaced={onDataReplaced}
+        workspaces={WORKSPACES}
+      />
+    );
+
+    const fileInputs = container.querySelectorAll('input[type="file"]');
+    const backupInput = fileInputs[0] as HTMLInputElement;
+    const clickSpy = vi.spyOn(backupInput, "click");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore backup…" }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(backupInput, { target: { files: [backupFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText("Replace all data?")).toBeInTheDocument();
+    });
+    expect(inspectBackup).toHaveBeenCalledWith(backupPayload);
+
+    fireEvent.click(screen.getByRole("button", { name: "Replace everything" }));
+
+    await waitFor(() => {
+      expect(importData).toHaveBeenCalledWith(backupPayload, null);
+    });
+    expect(onDataReplaced).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Backup imported successfully\./i)).toBeInTheDocument();
+
+    // Pack-refusal guard error from backend is surfaced via onError and closes dialog.
+    const packPayload = JSON.stringify({
+      orionExport: "workspace-pack",
+      packVersion: 1,
+      workspaces: [],
+    });
+    const packFile = new File([packPayload], "shared.orionpack", {
+      type: "application/json",
+    });
+    if (typeof packFile.text !== "function") {
+      Object.defineProperty(packFile, "text", {
+        value: () => Promise.resolve(packPayload),
+      });
+    }
+    vi.mocked(inspectBackup).mockResolvedValueOnce({ encrypted: false });
+    vi.mocked(importData).mockRejectedValueOnce(
+      "This is a shared workspace pack. Use Import shared pack… instead."
+    );
+
+    fireEvent.change(backupInput, { target: { files: [packFile] } });
+    await waitFor(() => {
+      expect(screen.getByText("Replace all data?")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Replace everything" }));
+
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(
+        "This is a shared workspace pack. Use Import shared pack… instead."
+      );
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("opens ImportPackDialog from Import shared pack… and notifies onPackImported with firstWorkspaceId", async () => {

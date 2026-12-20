@@ -258,7 +258,7 @@ export default function DataSettingsTab({
           </div>
 
           <div className="rounded-lg border border-rule bg-surface/70 p-4">
-            <p className="text-[13px] font-medium text-ink">Import data</p>
+            <p className="text-[13px] font-medium text-ink">Restore backup</p>
             <p className="mt-0.5 mb-2 text-xs leading-relaxed text-ink-faint">
               Restore from an orion_backup.json file. Your workspace, resource and
               script ordering is preserved.
@@ -270,7 +270,7 @@ export default function DataSettingsTab({
             <p className="mb-3 flex items-start gap-1.5 text-xs leading-relaxed text-ink-faint">
               <Sparkles size={12} className="mt-0.5 shrink-0 text-accent-ink" />
               <span>
-                Using semantic search? An import clears the AI index, so rebuild
+                Using semantic search? A restore clears the AI index, so rebuild
                 it afterwards in the{" "}
                 <span className="text-ink-muted">AI Search</span> tab.
               </span>
@@ -292,7 +292,7 @@ export default function DataSettingsTab({
               ) : (
                 <Upload size={13} />
               )}
-              Import data…
+              Restore backup…
             </button>
           </div>
         </section>
