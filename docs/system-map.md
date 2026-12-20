@@ -1,6 +1,6 @@
 # System map: Orion
 
-Map of commit: `a25af9069d2e` · 2026-12-14 · maintained by /qa-plan, checked by check_map.py
+Map of commit: `e810566b6624` · 2026-12-20 · maintained by /qa-plan, checked by check_map.py
 
 ## Overview
 

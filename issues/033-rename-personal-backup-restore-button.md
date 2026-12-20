@@ -1,7 +1,7 @@
 # 033: Rename Personal Backup destructive button to Restore backup
 
 - **Parent PRD:** `issues/prd.md`
-- **Type:** HITL
+- **Type:** AFK
 - **Blocked by:** None, can start immediately
 
 ## What to build
@@ -45,3 +45,5 @@ Because `ralph/expectations.py guard` blocks any automated commit that edits `do
 2. Keep the button label as `"Import data…"` to preserve **E5** verbatim and close `033` as won't-do.
 
 **Recommended answer:** Option 1 — allow the `"Restore backup…"` label change on **E5** (either by updating line 170 in `SettingsView.characterization.test.tsx` or setting `E5` to `may-change` with a note, then flipping `033` back to `AFK`).
+
+**Decision (2026-12-21, `/qa-plan`):** Approved Option 1. `E5` in `docs/expectations.md` has been updated to `may-change` and this issue is flipped back to `AFK`. Proceed with renaming `"Import data…"` → `"Restore backup…"` and updating `SettingsView.characterization.test.tsx` accordingly.
