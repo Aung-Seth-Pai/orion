@@ -19,12 +19,12 @@ Redesign `ShareExportDialog.tsx` into a cleaner desktop **two-column split modal
 
 ## Acceptance criteria
 
-- [ ] `ShareExportDialog` renders as a wider two-column split layout (`max-w-2xl`) with the expanded Workspaces selector in the left column and Include / Local folders & files / Security options in the right column
-- [ ] All checkboxes in `ShareExportDialog` use custom design-system token styling (no raw colors; passes `src/styles/no-raw-colours.test.ts`) while preserving accessible checkbox semantics (`getByLabelText` / `toBeChecked`)
-- [ ] The script secret-scan warning remains nested directly beneath `Scripts` (before `Environment variable keys` and `Tasks`) and disappears when `Scripts` is unchecked
-- [ ] The footer displays a live selection summary on the left alongside `Cancel` and `Export pack…` on the right
-- [ ] Regression tests in `src/components/ShareExportDialog.test.tsx` verify the two-column split landmarks/regions and live footer selection summary (failing before the change) while all existing tests for defaults, warning placement, 3-way segmented control, encryption, and cancel/error handling remain green
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(037)` in the code wherever it lives in code
+- [x] `ShareExportDialog` renders as a wider two-column split layout (`max-w-2xl`) with the expanded Workspaces selector in the left column and Include / Local folders & files / Security options in the right column
+- [x] All checkboxes in `ShareExportDialog` use custom design-system token styling (no raw colors; passes `src/styles/no-raw-colours.test.ts`) while preserving accessible checkbox semantics (`getByLabelText` / `toBeChecked`)
+- [x] The script secret-scan warning remains nested directly beneath `Scripts` (before `Environment variable keys` and `Tasks`) and disappears when `Scripts` is unchecked
+- [x] The footer displays a live selection summary on the left alongside `Cancel` and `Export pack…` on the right
+- [x] Regression tests in `src/components/ShareExportDialog.test.tsx` verify the two-column split landmarks/regions and live footer selection summary (failing before the change) while all existing tests for defaults, warning placement, 3-way segmented control, encryption, and cancel/error handling remain green
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(037)` in the code wherever it lives in code
 
 ## Compromises allowed
 

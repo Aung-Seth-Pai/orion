@@ -428,4 +428,155 @@ describe("ShareExportDialog", () => {
       "four-random-words"
     );
   });
+
+  it("renders a wider two-column split layout with Workspaces on the left, Export options on the right, and custom-styled checkboxes", async () => {
+    const manyWorkspaces: Workspace[] = [
+      ...WORKSPACES,
+      {
+        id: "ws-3",
+        name: "QA",
+        color: "#10b981",
+        icon: null,
+        sortOrder: 2,
+        createdAt: "2026-12-03T00:00:00Z",
+        timerResetAt: 0,
+      },
+      {
+        id: "ws-4",
+        name: "Design Lab",
+        color: "#f59e0b",
+        icon: null,
+        sortOrder: 3,
+        createdAt: "2026-12-04T00:00:00Z",
+        timerResetAt: 0,
+      },
+      {
+        id: "ws-5",
+        name: "Reading List",
+        color: "#ec4899",
+        icon: null,
+        sortOrder: 4,
+        createdAt: "2026-12-05T00:00:00Z",
+        timerResetAt: 0,
+      },
+    ];
+
+    render(
+      <ShareExportDialog
+        workspaces={manyWorkspaces}
+        initialWorkspaceId="ws-1"
+        onCancel={vi.fn()}
+        onExported={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Share workspaces" });
+    expect(dialog.querySelector(".max-w-2xl")).not.toBeNull();
+
+    const workspacesRegion = screen.getByRole("region", { name: /Workspaces/i });
+    const optionsRegion = screen.getByRole("region", { name: /Export options/i });
+
+    expect(
+      workspacesRegion.compareDocumentPosition(optionsRegion) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Left column holds the count header, Select all / Clear toggle, and all workspaces.
+    expect(within(workspacesRegion).getByText(/Workspaces/i)).toBeInTheDocument();
+    expect(within(workspacesRegion).getByText(/\(1\/5\)/)).toBeInTheDocument();
+    expect(within(workspacesRegion).getByLabelText("Learn Guitar")).toBeChecked();
+    expect(within(workspacesRegion).getByLabelText("Reading List")).not.toBeChecked();
+
+    // Right column holds Include, Local folders & files, and Security.
+    expect(within(optionsRegion).getByLabelText(/Scripts/i)).toBeChecked();
+    expect(
+      within(optionsRegion).getByLabelText(/Environment variable keys/i)
+    ).toBeChecked();
+    expect(within(optionsRegion).getByLabelText(/Tasks/i)).not.toBeChecked();
+    expect(
+      within(optionsRegion).getByRole("radiogroup", {
+        name: /Local folders & files/i,
+      })
+    ).toBeInTheDocument();
+    expect(
+      within(optionsRegion).getByLabelText(/Encrypt with password/i)
+    ).not.toBeChecked();
+
+    // Every checkbox uses a custom token control (sr-only native input) rather than raw native styling.
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes.length).toBe(9);
+    for (const checkbox of checkboxes) {
+      expect(checkbox).toHaveClass("sr-only");
+    }
+
+    // Select all / Clear updates every workspace and the header counter.
+    fireEvent.click(
+      within(workspacesRegion).getByRole("button", { name: "Select all" })
+    );
+    expect(within(workspacesRegion).getByText(/\(5\/5\)/)).toBeInTheDocument();
+    expect(within(workspacesRegion).getByLabelText("Reading List")).toBeChecked();
+
+    fireEvent.click(
+      within(workspacesRegion).getByRole("button", { name: "Clear" })
+    );
+    expect(within(workspacesRegion).getByText(/\(0\/5\)/)).toBeInTheDocument();
+    expect(
+      within(workspacesRegion).getByLabelText("Learn Guitar")
+    ).not.toBeChecked();
+
+    await waitFor(() => {
+      expect(scanPackExport).toHaveBeenCalled();
+    });
+  });
+
+  it("updates the live footer selection summary with workspace count and suggested pack filename", async () => {
+    const workspaces: Workspace[] = [
+      ...WORKSPACES,
+      {
+        id: "ws-3",
+        name: "QA & Staging",
+        color: "#10b981",
+        icon: null,
+        sortOrder: 2,
+        createdAt: "2026-12-03T00:00:00Z",
+        timerResetAt: 0,
+      },
+    ];
+
+    render(
+      <ShareExportDialog
+        workspaces={workspaces}
+        initialWorkspaceId="ws-1"
+        onCancel={vi.fn()}
+        onExported={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const summary = screen.getByRole("status", { name: "Selection summary" });
+    expect(summary).toHaveTextContent("1 workspace");
+    expect(summary).toHaveTextContent("learn-guitar.orionpack");
+
+    // Multi-select switches count pluralization and suggested pack filename.
+    fireEvent.click(screen.getByLabelText("Orion Core"));
+    expect(summary).toHaveTextContent("2 workspaces");
+    expect(summary).toHaveTextContent("orion-workspaces.orionpack");
+
+    // Switching to a different single workspace updates the slugged filename hint.
+    fireEvent.click(screen.getByLabelText("Learn Guitar"));
+    fireEvent.click(screen.getByLabelText("Orion Core"));
+    fireEvent.click(screen.getByLabelText("QA & Staging"));
+    expect(summary).toHaveTextContent("1 workspace");
+    expect(summary).toHaveTextContent("qa-staging.orionpack");
+
+    // Clearing all shows empty selection summary with no filename hint.
+    fireEvent.click(screen.getByLabelText("QA & Staging"));
+    expect(summary).toHaveTextContent("No workspaces selected");
+    expect(summary).not.toHaveTextContent(".orionpack");
+
+    await waitFor(() => {
+      expect(scanPackExport).toHaveBeenCalled();
+    });
+  });
 });
