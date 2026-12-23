@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Rocket, Settings as SettingsIcon } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Rocket,
+  Settings as SettingsIcon,
+} from "lucide-react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { listen } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar";
 import ResourcesPanel from "./components/ResourcesPanel";
 import SettingsView from "./components/SettingsView";
+import ShareExportDialog from "./components/ShareExportDialog";
 import PomodoroHairline from "./components/PomodoroHairline";
 import Spotlight from "./components/Spotlight";
 import TimerAlert from "./components/TimerAlert";
@@ -24,7 +30,13 @@ import {
   reorderWorkspaces,
   updateWorkspace,
 } from "./api/workspaces";
+import {
+  browserLabel,
+  DEFAULT_BROWSER_SETTING_KEY,
+  normalizeDefaultBrowser,
+} from "./utils/platform";
 import type {
+  BrowserFallbackPayload,
   SessionType,
   TimerController,
   TimerData,
@@ -45,6 +57,7 @@ function MainShell() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shareWorkspaceId, setShareWorkspaceId] = useState<string | null>(null);
 
   // --- Global per-workspace timer state -----------------------------------
   // Lives here so timers keep running (and complete) even when the user is
@@ -57,9 +70,12 @@ function MainShell() {
     {}
   );
   const [pomodoroMinutes, setPomodoroMinutes] = useState(25);
-  const [toast, setToast] = useState<{ id: number; message: string } | null>(
-    null
-  );
+  const [defaultBrowser, setDefaultBrowser] = useState<string>("system");
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: "positive" | "caution";
+  } | null>(null);
 
   const timersRef = useRef(timers);
   useEffect(() => {
@@ -90,6 +106,10 @@ function MainShell() {
         // yanking the user back to the default.
         const storedTheme = s[THEME_SETTING_KEY];
         if (isThemeId(storedTheme)) applyTheme(storedTheme);
+
+        setDefaultBrowser(
+          normalizeDefaultBrowser(s[DEFAULT_BROWSER_SETTING_KEY])
+        );
       })
       .catch(() => {});
   }, []);
@@ -98,13 +118,16 @@ function MainShell() {
     if (!settingsOpen) loadSettings();
   }, [settingsOpen, loadSettings]);
 
-  const showToast = useCallback((message: string) => {
-    const entry = { id: Date.now(), message };
-    setToast(entry);
-    window.setTimeout(() => {
-      setToast((current) => (current?.id === entry.id ? null : current));
-    }, 6000);
-  }, []);
+  const showToast = useCallback(
+    (message: string, tone: "positive" | "caution" = "positive") => {
+      const entry = { id: Date.now(), message, tone };
+      setToast(entry);
+      window.setTimeout(() => {
+        setToast((current) => (current?.id === entry.id ? null : current));
+      }, 6000);
+    },
+    []
+  );
 
   const completePomodoro = useCallback(
     (workspaceId: string) => {
@@ -244,7 +267,7 @@ function MainShell() {
   );
   // -------------------------------------------------------------------------
 
-  const loadWorkspaces = useCallback(() => {
+  const loadWorkspaces = useCallback((preferredActiveId?: string | null) => {
     setLoading(true);
     getWorkspaces()
       .then((list) => {
@@ -254,11 +277,17 @@ function MainShell() {
         // look permanent.
         setError(null);
         setWorkspaces(list);
-        setActiveId((current) =>
-          current && list.some((w) => w.id === current)
+        setActiveId((current) => {
+          if (
+            preferredActiveId &&
+            list.some((w) => w.id === preferredActiveId)
+          ) {
+            return preferredActiveId;
+          }
+          return current && list.some((w) => w.id === current)
             ? current
-            : (list[0]?.id ?? null)
-        );
+            : (list[0]?.id ?? null);
+        });
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
@@ -298,6 +327,24 @@ function MainShell() {
       void unlisten.then((fn) => fn());
     };
   }, []);
+
+  useEffect(() => {
+    const unlisten = listen<BrowserFallbackPayload>(
+      "orion-browser-fallback",
+      (event) => {
+        const label =
+          event.payload?.browserLabel ||
+          browserLabel(event.payload?.browser ?? "");
+        showToast(
+          `${label} wasn't found — opened in your system default browser. Change Default Browser in Settings → General.`,
+          "caution"
+        );
+      }
+    );
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [showToast]);
 
   const handleCreate = useCallback(
     async (name: string, color: string | null) => {
@@ -382,6 +429,16 @@ function MainShell() {
     loadWorkspaces();
   }, [loadWorkspaces]);
 
+  const handlePackImported = useCallback(
+    (firstWorkspaceId: string | null) => {
+      loadWorkspaces(firstWorkspaceId);
+      if (firstWorkspaceId) {
+        setSettingsOpen(false);
+      }
+    },
+    [loadWorkspaces]
+  );
+
   const active = workspaces.find((w) => w.id === activeId) ?? null;
 
   // Only the active workspace's pomodoro, and only while it is running. Timers
@@ -429,7 +486,12 @@ function MainShell() {
           {loading ? (
             <p className="pt-8 text-center text-sm text-ink-faint">Loading…</p>
           ) : settingsOpen ? (
-            <SettingsView onError={setError} onDataReplaced={handleDataReplaced} />
+            <SettingsView
+              onError={setError}
+              onDataReplaced={handleDataReplaced}
+              onPackImported={handlePackImported}
+              workspaces={workspaces}
+            />
           ) : active ? (
             // Keyed on the workspace so the settle replays on every switch --
             // and so the panel genuinely starts fresh, rather than carrying the
@@ -443,6 +505,11 @@ function MainShell() {
                 onError={setError}
                 timer={timer}
                 onJumpToWorkspace={handleSelect}
+                defaultBrowser={defaultBrowser}
+                onShareWorkspace={(id) => {
+                  setError(null);
+                  setShareWorkspaceId(id);
+                }}
               />
             </div>
           ) : (
@@ -469,12 +536,33 @@ function MainShell() {
         </div>
       </main>
 
+      {shareWorkspaceId && (
+        <ShareExportDialog
+          workspaces={workspaces}
+          initialWorkspaceId={shareWorkspaceId}
+          onCancel={() => setShareWorkspaceId(null)}
+          onError={setError}
+          onExported={(filePath) => {
+            setShareWorkspaceId(null);
+            showToast(`Shared pack saved to ${filePath}`);
+          }}
+        />
+      )}
+
       {toast && (
         <div
           key={toast.id}
-          className="fixed bottom-10 right-4 z-50 flex items-center gap-2 rounded-lg border border-positive/40 bg-surface/95 px-3.5 py-2.5 shadow-2xl shadow-black/50 backdrop-blur"
+          className={`fixed bottom-10 right-4 z-50 flex items-center gap-2 rounded-lg border bg-surface/95 px-3.5 py-2.5 shadow-2xl shadow-black/50 backdrop-blur ${
+            toast.tone === "caution"
+              ? "border-caution/40"
+              : "border-positive/40"
+          }`}
         >
-          <CheckCircle2 size={15} className="shrink-0 text-positive-ink" />
+          {toast.tone === "caution" ? (
+            <AlertTriangle size={15} className="shrink-0 text-caution-ink" />
+          ) : (
+            <CheckCircle2 size={15} className="shrink-0 text-positive-ink" />
+          )}
           <span className="text-xs leading-snug text-ink">
             {toast.message}
           </span>

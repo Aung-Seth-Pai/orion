@@ -43,11 +43,15 @@ fn insert_dummy_vector(conn: &Connection, item_id: &str, item_type: &str) {
 const SAMPLE_LOCAL_FILE_PATH: &str = r"C:\OrionContractTest\Specs #1.pdf";
 #[cfg(target_os = "windows")]
 const EXPECTED_LOCAL_FILE_URL: &str = "file:///C:/OrionContractTest/Specs%20%231.pdf";
+#[cfg(target_os = "windows")]
+const SAMPLE_FOLDER_PATH: &str = r"C:\work\orion";
 
 #[cfg(target_os = "macos")]
 const SAMPLE_LOCAL_FILE_PATH: &str = "/OrionContractTest/Specs #1.pdf";
 #[cfg(target_os = "macos")]
 const EXPECTED_LOCAL_FILE_URL: &str = "file:///OrionContractTest/Specs%20%231.pdf";
+#[cfg(target_os = "macos")]
+const SAMPLE_FOLDER_PATH: &str = "/work/orion";
 
 #[cfg(target_os = "windows")]
 const CROSS_PLATFORM_SCRIPT_TYPE: &str = "zsh";
@@ -625,7 +629,7 @@ fn scoped_keyword_search_ai_status_and_camel_case_contract() {
             "workspaceId": ws.id,
             "type": "folder",
             "title": "Orion Repo",
-            "targetPath": "/work/orion"
+            "targetPath": SAMPLE_FOLDER_PATH
         }))
         .unwrap(),
     )
@@ -1186,4 +1190,567 @@ fn backup_export_inspect_import_and_platform_info_camel_case_contracts() {
             "defaultShortcut",
         ],
     );
+}
+
+
+#[test]
+fn export_pack_to_file_command_and_camel_case_options_contract() {
+    let cmd_ptr = commands::export_pack_to_file as *const () as usize;
+    assert_ne!(cmd_ptr, 0);
+
+    let options: orion_lib::pack_codec::PackExportOptions = serde_json::from_value(json!({
+        "includeScripts": true,
+        "includeEnvKeys": true,
+        "includeTasks": false,
+        "localPathMode": "portable_stubs"
+    }))
+    .unwrap();
+    assert!(options.include_scripts);
+    assert!(options.include_env_keys);
+    assert!(!options.include_tasks);
+    assert_eq!(
+        options.local_path_mode,
+        orion_lib::path_portability::LocalPathExportMode::PortableStubs
+    );
+}
+
+
+#[test]
+fn scan_pack_export_command_and_camel_case_warning_contract() {
+    let cmd_ptr = commands::scan_pack_export as *const () as usize;
+    assert_ne!(cmd_ptr, 0);
+
+    let conn = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &conn,
+        serde_json::from_value(json!({ "name": "Deploy Hub" })).unwrap(),
+    )
+    .unwrap();
+    commands::set_env_var_in_conn(&conn, &ws.id, "API_SECRET", "top-secret-token-42").unwrap();
+    let script = commands::create_script_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "title": "Push Release",
+            "scriptType": "python",
+            "scriptContent": r#"print(r"C:\Users\alice\repo", "top-secret-token-42")"#
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Global script must not be scanned for workspace packs.
+    commands::create_script_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": null,
+            "title": "Global Script",
+            "scriptType": "python",
+            "scriptContent": r#"print(r"C:\Users\alice\global", "top-secret-token-42")"#
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // When include_scripts is false, returns empty.
+    assert!(commands::scan_pack_export_from_conn(
+        &conn,
+        std::slice::from_ref(&ws.id),
+        false,
+        Some(r"C:\Users\alice"),
+        Some("alice"),
+    )
+    .unwrap()
+    .is_empty());
+
+    let warnings = commands::scan_pack_export_from_conn(
+        &conn,
+        std::slice::from_ref(&ws.id),
+        true,
+        Some(r"C:\Users\alice"),
+        Some("alice"),
+    )
+    .unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].script_id, script.id);
+
+    let warning_json = serde_json::to_value(&warnings[0]).unwrap();
+    assert_json_keys(
+        &warning_json,
+        &["scriptId", "workspaceId", "scriptTitle", "matches"],
+    );
+    assert_eq!(warning_json["scriptTitle"], "Push Release");
+    let matches = warning_json["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 3);
+    assert_json_keys(&matches[0], &["kind"]);
+    assert_eq!(matches[0]["kind"], "homePath");
+    assert_json_keys(&matches[1], &["kind"]);
+    assert_eq!(matches[1]["kind"], "username");
+    assert_json_keys(&matches[2], &["kind", "envKey"]);
+    assert_eq!(matches[2]["kind"], "envValue");
+    assert_eq!(matches[2]["envKey"], "API_SECRET");
+}
+
+
+#[test]
+fn preview_and_import_workspace_pack_commands_and_camel_case_contract() {
+    let preview_ptr = commands::preview_workspace_pack as *const () as usize;
+    let import_ptr = commands::import_workspace_pack as *const () as usize;
+    assert_ne!(preview_ptr, 0);
+    assert_ne!(import_ptr, 0);
+
+    let src = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &src,
+        serde_json::from_value(json!({ "name": "Shared Kit", "color": "#38bdf8" })).unwrap(),
+    )
+    .unwrap();
+    commands::create_resource_in_conn(
+        &src,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "link",
+            "title": "Docs",
+            "targetPath": "https://example.com/docs"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    commands::create_script_in_conn(
+        &src,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "title": "Setup",
+            "scriptType": "python",
+            "scriptContent": "print('setup')"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    commands::set_env_var_in_conn(&src, &ws.id, "KIT_KEY", "secret-val").unwrap();
+
+    let pack_json = orion_lib::pack_codec::build_pack_json(
+        &src,
+        std::slice::from_ref(&ws.id),
+        &orion_lib::pack_codec::PackExportOptions::default(),
+        None,
+    )
+    .unwrap();
+
+    let mut dst = db::open_in_memory().unwrap();
+    let preview = commands::preview_workspace_pack_from_conn(&dst, &pack_json, None).unwrap();
+    let preview_json = serde_json::to_value(&preview).unwrap();
+    assert_json_keys(
+        &preview_json,
+        &[
+            "status",
+            "fileKind",
+            "sourceOs",
+            "exportedAt",
+            "workspaces",
+            "scripts",
+        ],
+    );
+    assert_eq!(preview_json["status"], "ready");
+    assert_eq!(preview_json["fileKind"], "workspacePack");
+
+    let ws_preview = &preview_json["workspaces"].as_array().unwrap()[0];
+    assert_json_keys(
+        ws_preview,
+        &[
+            "packWorkspaceId",
+            "name",
+            "color",
+            "icon",
+            "resourceCount",
+            "scriptCount",
+            "taskCount",
+            "envVarCount",
+            "conflict",
+            "existingWorkspaceId",
+            "existingWorkspaceName",
+        ],
+    );
+
+    let script_preview = &preview_json["scripts"].as_array().unwrap()[0];
+    assert_json_keys(
+        script_preview,
+        &[
+            "workspaceId",
+            "workspaceName",
+            "title",
+            "scriptType",
+            "runnable",
+            "scriptLabel",
+        ],
+    );
+
+    let choice: orion_lib::import_planner::WorkspaceImportChoice = serde_json::from_value(json!({
+        "packWorkspaceId": ws.id,
+        "include": true,
+        "conflictAction": "skip"
+    }))
+    .unwrap();
+
+    let summary =
+        commands::import_workspace_pack_into_conn(&mut dst, &pack_json, None, &[choice]).unwrap();
+    let summary_json = serde_json::to_value(&summary).unwrap();
+    assert_json_keys(
+        &summary_json,
+        &[
+            "workspacesAdded",
+            "workspacesMerged",
+            "workspacesSkipped",
+            "resourcesAdded",
+            "resourcesSkipped",
+            "scriptsAdded",
+            "scriptsSkipped",
+            "tasksAdded",
+            "tasksSkipped",
+            "envVarsAdded",
+            "envVarsSkipped",
+            "envVarsNeedingValues",
+            "skippedItems",
+            "unrunnableScripts",
+            "unrunnableCount",
+            "unrunnableTypes",
+            "firstWorkspaceId",
+        ],
+    );
+    assert_eq!(summary_json["workspacesAdded"], 1);
+    assert_eq!(summary_json["resourcesAdded"], 1);
+    assert_eq!(summary_json["scriptsAdded"], 1);
+    assert_eq!(summary_json["envVarsAdded"], 1);
+    assert_eq!(summary_json["envVarsNeedingValues"], 1);
+    assert!(summary_json["firstWorkspaceId"].as_str().is_some());
+}
+
+#[test]
+fn pack_import_conflict_action_merge_copy_and_full_backup_camel_case_contract() {
+    // Omitting conflictAction in JSON must default to "merge".
+    let default_choice: orion_lib::import_planner::WorkspaceImportChoice =
+        serde_json::from_value(json!({
+            "packWorkspaceId": "pw-1",
+            "include": true
+        }))
+        .unwrap();
+    assert_eq!(
+        default_choice.conflict_action,
+        orion_lib::import_planner::ConflictAction::Merge
+    );
+
+    let copy_choice: orion_lib::import_planner::WorkspaceImportChoice =
+        serde_json::from_value(json!({
+            "packWorkspaceId": "pw-1",
+            "include": true,
+            "conflictAction": "copy"
+        }))
+        .unwrap();
+    assert_eq!(
+        copy_choice.conflict_action,
+        orion_lib::import_planner::ConflictAction::Copy
+    );
+
+    // Full backup preview returns camelCase `fileKind: "fullBackup"`.
+    let src = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &src,
+        serde_json::from_value(json!({ "name": "Backup Hub" })).unwrap(),
+    )
+    .unwrap();
+    commands::set_env_var_in_conn(&src, &ws.id, "MY_SECRET", "retained-secret").unwrap();
+    let backup_json = commands::export_all_data_from_conn(&src, None).unwrap();
+
+    let dst = db::open_in_memory().unwrap();
+    let preview = commands::preview_workspace_pack_from_conn(&dst, &backup_json, None).unwrap();
+    let preview_json = serde_json::to_value(&preview).unwrap();
+    assert_eq!(preview_json["status"], "ready");
+    assert_eq!(preview_json["fileKind"], "fullBackup");
+    assert_eq!(preview_json["workspaces"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn link_resource_local_path_command_and_camel_case_contract() {
+    let cmd_ptr = commands::link_resource_local_path as *const () as usize;
+    assert_ne!(cmd_ptr, 0);
+
+    // Picker selection chooses folder vs. file picker by resource type.
+    assert_eq!(
+        commands::picker_kind_for_resource_type("folder").unwrap(),
+        commands::LocalPickerKind::Folder
+    );
+    assert_eq!(
+        commands::picker_kind_for_resource_type("link").unwrap(),
+        commands::LocalPickerKind::File
+    );
+    assert!(commands::picker_kind_for_resource_type("widget").is_err());
+
+    let conn = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &conn,
+        serde_json::from_value(json!({ "name": "Relink Hub" })).unwrap(),
+    )
+    .unwrap();
+
+    // Seed unlinked portable stubs (a bare folder stub and a `file:` link stub).
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path, preferred_app, sort_order)
+         VALUES ('stub-folder', ?1, 'folder', 'Project Repo', 'orion', 'default', 0)",
+        params![ws.id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path, preferred_app, sort_order)
+         VALUES ('stub-file', ?1, 'link', 'Specs PDF', 'file:Specs #1.pdf', 'default', 1)",
+        params![ws.id],
+    )
+    .unwrap();
+    assert!(orion_lib::path_portability::is_unlinked_resource("folder", "orion"));
+    assert!(orion_lib::path_portability::is_unlinked_resource("link", "file:Specs #1.pdf"));
+
+    // Cancelling the picker (None) returns Ok(None) and leaves the stub untouched.
+    let cancelled = commands::link_resource_local_path_in_conn(&conn, "stub-folder", None).unwrap();
+    assert!(cancelled.is_none());
+
+    // Unknown resource id returns an error.
+    assert!(commands::link_resource_local_path_in_conn(&conn, "missing-id", None).is_err());
+
+    // Linking a folder stub stores the chosen native path and clears unlinked status.
+    #[cfg(target_os = "windows")]
+    let native_folder = r"C:\OrionContractTest\Projects\orion";
+    #[cfg(target_os = "macos")]
+    let native_folder = "/OrionContractTest/Projects/orion";
+
+    let linked_folder =
+        commands::link_resource_local_path_in_conn(&conn, "stub-folder", Some(native_folder))
+            .unwrap()
+            .expect("linking folder stub must return updated Resource");
+    assert_eq!(linked_folder.target_path, native_folder);
+    assert!(!orion_lib::path_portability::is_unlinked_resource(
+        &linked_folder.resource_type,
+        &linked_folder.target_path
+    ));
+
+    // Linking a file-link stub normalizes the chosen native path to a file:// URL.
+    let linked_file = commands::link_resource_local_path_in_conn(
+        &conn,
+        "stub-file",
+        Some(SAMPLE_LOCAL_FILE_PATH),
+    )
+    .unwrap()
+    .expect("linking file stub must return updated Resource");
+    assert_eq!(linked_file.target_path, EXPECTED_LOCAL_FILE_URL);
+    assert!(!orion_lib::path_portability::is_unlinked_resource(
+        &linked_file.resource_type,
+        &linked_file.target_path
+    ));
+
+    let linked_json = serde_json::to_value(&linked_file).unwrap();
+    assert_json_keys(
+        &linked_json,
+        &[
+            "id",
+            "workspaceId",
+            "type",
+            "title",
+            "targetPath",
+            "preferredApp",
+            "profileName",
+            "sortOrder",
+            "createdAt",
+        ],
+    );
+    assert_eq!(linked_json["targetPath"], EXPECTED_LOCAL_FILE_URL);
+}
+
+#[test]
+fn unlinked_resources_route_to_open_workspace_in_keyword_and_semantic_search() {
+    let conn = db::open_in_memory().unwrap();
+    let ws = commands::create_workspace_in_conn(
+        &conn,
+        serde_json::from_value(json!({ "name": "Routing Hub" })).unwrap(),
+    )
+    .unwrap();
+
+    #[cfg(target_os = "windows")]
+    let (foreign_folder, foreign_file_url) = (
+        "/Users/alice/routing-foreign-repo",
+        "file:///Users/alice/routing-foreign.pdf",
+    );
+    #[cfg(target_os = "macos")]
+    let (foreign_folder, foreign_file_url) = (
+        r"C:\Users\alice\routing-foreign-repo",
+        "file:///C:/Users/alice/routing-foreign.pdf",
+    );
+
+    // Linked resources (web link, native folder, native file link).
+    let web_link = commands::create_resource_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "link",
+            "title": "Routing Web Link",
+            "targetPath": "https://docs.orion.dev/routing"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let native_folder = commands::create_resource_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "folder",
+            "title": "Routing Native Folder",
+            "targetPath": SAMPLE_FOLDER_PATH
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let native_file = commands::create_resource_in_conn(
+        &conn,
+        serde_json::from_value(json!({
+            "workspaceId": ws.id,
+            "type": "link",
+            "title": "Routing Native File",
+            "targetPath": SAMPLE_LOCAL_FILE_PATH
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Unlinked resources: portable stubs + foreign-OS absolute paths.
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path, preferred_app, sort_order)
+         VALUES
+           ('stub-folder', ?1, 'folder', 'Routing Stub Folder', 'orion-stub', 'default', 3),
+           ('stub-file', ?1, 'link', 'Routing Stub File', 'file:guide.pdf', 'default', 4),
+           ('foreign-folder', ?1, 'folder', 'Routing Foreign Folder', ?2, 'default', 5),
+           ('foreign-file', ?1, 'link', 'Routing Foreign File', ?3, 'default', 6)",
+        params![ws.id, foreign_folder, foreign_file_url],
+    )
+    .unwrap();
+
+    // Keyword search: unscoped and scoped (/folder, /link) route unlinked items to open_workspace.
+    let keyword_all = commands::search_keyword_in_conn(&conn, "Routing").unwrap();
+    fn by_title<'a>(
+        results: &'a [orion_lib::models::SearchResult],
+        title: &str,
+    ) -> &'a orion_lib::models::SearchResult {
+        results
+            .iter()
+            .find(|r| r.title == title)
+            .unwrap_or_else(|| panic!("expected search result titled '{title}' in {results:?}"))
+    }
+
+    for (title, expected_id, expected_type) in [
+        ("Routing Web Link", web_link.id.as_str(), "link"),
+        ("Routing Native Folder", native_folder.id.as_str(), "folder"),
+        ("Routing Native File", native_file.id.as_str(), "link"),
+    ] {
+        let hit = by_title(&keyword_all, title);
+        assert_eq!(hit.item_type, expected_type);
+        assert_eq!(hit.action, "launch_resource", "{title} should launch");
+        assert_eq!(hit.id, expected_id, "{title} should carry resource id");
+    }
+
+    for (title, expected_type, expected_subtitle) in [
+        ("Routing Stub Folder", "folder", "orion-stub"),
+        ("Routing Stub File", "link", "file:guide.pdf"),
+        ("Routing Foreign Folder", "folder", foreign_folder),
+        ("Routing Foreign File", "link", foreign_file_url),
+    ] {
+        let hit = by_title(&keyword_all, title);
+        assert_eq!(hit.item_type, expected_type);
+        assert_eq!(hit.subtitle, expected_subtitle);
+        assert_eq!(
+            hit.action, "open_workspace",
+            "{title} must route to open_workspace in keyword search"
+        );
+        assert_eq!(
+            hit.id, ws.id,
+            "{title} must target its owning workspace id in keyword search"
+        );
+    }
+
+    // Scoped /folder and /link searches preserve the same routing.
+    let folder_hits = commands::search_keyword_in_conn(&conn, "/folder Routing").unwrap();
+    assert_eq!(
+        by_title(&folder_hits, "Routing Stub Folder").action,
+        "open_workspace"
+    );
+    assert_eq!(by_title(&folder_hits, "Routing Stub Folder").id, ws.id);
+    assert_eq!(
+        by_title(&folder_hits, "Routing Native Folder").action,
+        "launch_resource"
+    );
+
+    let link_hits = commands::search_keyword_in_conn(&conn, "/link Routing").unwrap();
+    assert_eq!(
+        by_title(&link_hits, "Routing Foreign File").action,
+        "open_workspace"
+    );
+    assert_eq!(by_title(&link_hits, "Routing Foreign File").id, ws.id);
+    assert_eq!(
+        by_title(&link_hits, "Routing Web Link").action,
+        "launch_resource"
+    );
+
+    // Semantic search: index all resources and verify KNN hydration routes unlinked items identically.
+    for (id, kind) in [
+        (web_link.id.as_str(), "link"),
+        (native_folder.id.as_str(), "folder"),
+        (native_file.id.as_str(), "link"),
+        ("stub-folder", "folder"),
+        ("stub-file", "link"),
+        ("foreign-folder", "folder"),
+        ("foreign-file", "link"),
+    ] {
+        insert_dummy_vector(&conn, id, kind);
+    }
+    let query_blob = embedding_to_blob(&vec![0.1f32; EMBEDDING_DIM]);
+    let semantic_hits = commands::search_semantic_in_conn(&conn, &query_blob).unwrap();
+
+    for (title, expected_id) in [
+        ("Routing Web Link", web_link.id.as_str()),
+        ("Routing Native Folder", native_folder.id.as_str()),
+        ("Routing Native File", native_file.id.as_str()),
+    ] {
+        let hit = by_title(&semantic_hits, title);
+        assert_eq!(
+            hit.action, "launch_resource",
+            "{title} should launch in semantic search"
+        );
+        assert_eq!(hit.id, expected_id);
+    }
+
+    for title in [
+        "Routing Stub Folder",
+        "Routing Stub File",
+        "Routing Foreign Folder",
+        "Routing Foreign File",
+    ] {
+        let hit = by_title(&semantic_hits, title);
+        assert_eq!(
+            hit.action, "open_workspace",
+            "{title} must route to open_workspace in semantic search"
+        );
+        assert_eq!(
+            hit.id, ws.id,
+            "{title} must target its owning workspace id in semantic search"
+        );
+    }
+
+    // Relinking a stub immediately restores launch_resource in both keyword and semantic search.
+    commands::link_resource_local_path_in_conn(&conn, "stub-folder", Some(SAMPLE_FOLDER_PATH))
+        .unwrap()
+        .expect("relinking stub-folder must succeed");
+
+    let keyword_after = commands::search_keyword_in_conn(&conn, "/folder Routing Stub").unwrap();
+    assert_eq!(keyword_after.len(), 1);
+    assert_eq!(keyword_after[0].action, "launch_resource");
+    assert_eq!(keyword_after[0].id, "stub-folder");
+
+    let semantic_after = commands::search_semantic_in_conn(&conn, &query_blob).unwrap();
+    let relinked_sem = by_title(&semantic_after, "Routing Stub Folder");
+    assert_eq!(relinked_sem.action, "launch_resource");
+    assert_eq!(relinked_sem.id, "stub-folder");
 }

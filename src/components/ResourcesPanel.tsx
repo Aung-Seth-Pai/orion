@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Check,
   ExternalLink,
   Folder,
   Globe,
   Hourglass,
+  Link2,
   Loader2,
+  Pencil,
   Plus,
   Rocket,
   RotateCcw,
+  Share2,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,8 +22,10 @@ import {
   getResources,
   findResourceByTarget,
   launchResource,
+  linkResourceLocalPath,
   reorderResources,
   suggestResources,
+  updateResource,
 } from "../api/resources";
 import { getWorkspaceTime, resetWorkspaceTime } from "../api/timers";
 import { IDLE_TIMER } from "../types";
@@ -35,19 +41,15 @@ import ScriptsSection from "./ScriptsSection";
 import TasksSection from "./TasksSection";
 import TimerWidget from "./TimerWidget";
 import { useDragReorder } from "../utils/reorder";
-import { platform } from "../utils/platform";
-import { displayTarget } from "../utils/paths";
+import {
+  browserLabel,
+  normalizeDefaultBrowser,
+  platform,
+} from "../utils/platform";
+import { displayTarget, isUnlinkedResource, unlinkedReason } from "../utils/paths";
 import ResourceSuggestions from "./ResourceSuggestions";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Code, Terminal } from "lucide-react";
-
-const BROWSER_LABELS: Record<PreferredApp, string> = {
-  default: "System default",
-  safari: "Safari",
-  chrome: "Chrome",
-  edge: "Edge",
-  firefox: "Firefox",
-};
 
 /**
  * The browsers this machine has a launcher for.
@@ -64,12 +66,17 @@ function availableBrowsers(): PreferredApp[] {
 
 function browserOptions(current: PreferredApp): PreferredApp[] {
   const available = availableBrowsers();
-  return available.includes(current) ? available : [current, ...available];
+  const specific = available.filter((b) => b !== "default" && b !== "system");
+  const ordered: PreferredApp[] = ["default", ...specific];
+  if (current === "system" || ordered.includes(current)) {
+    return ordered;
+  }
+  return [current, ...ordered];
 }
 
-/** Safari has no profile switch; the others take one. */
+/** Only explicit Chromium/Firefox choices support a browser profile. */
 function supportsProfile(app: PreferredApp): boolean {
-  return app !== "default" && app !== "safari";
+  return app !== "default" && app !== "system" && app !== "safari";
 }
 
 /** Accumulated time as HH:MM:SS, with hours growing past two digits. */
@@ -86,6 +93,10 @@ interface ResourcesPanelProps {
   timer: TimerController;
   /** Selects another workspace, used when jumping to an existing match. */
   onJumpToWorkspace: (id: string) => void;
+  /** Current app-wide Default Browser setting, used to label "Default (...)". */
+  defaultBrowser?: string;
+  /** Opens the Share Export dialog pre-selected to this workspace. */
+  onShareWorkspace?: (workspaceId: string) => void;
 }
 
 export default function ResourcesPanel({
@@ -93,15 +104,20 @@ export default function ResourcesPanel({
   onError,
   timer,
   onJumpToWorkspace,
+  defaultBrowser = "system",
+  onShareWorkspace,
 }: ResourcesPanelProps) {
+  const effectiveGlobalBrowser = normalizeDefaultBrowser(defaultBrowser);
   const [resources, setResources] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [linkingId, setLinkingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [totalSeconds, setTotalSeconds] = useState<number | null>(null);
   const [resettingTime, setResettingTime] = useState(false);
 
   const [composerOpen, setComposerOpen] = useState(false);
+  const [editingResource, setEditingResource] = useState<Resource | null>(null);
   const [type, setType] = useState<ResourceType>("link");
   const [title, setTitle] = useState("");
   const [targetPath, setTargetPath] = useState("");
@@ -219,6 +235,7 @@ export default function ResourcesPanel({
   }
 
   function resetComposer() {
+    setEditingResource(null);
     setType("link");
     setTitle("");
     setTargetPath("");
@@ -228,7 +245,23 @@ export default function ResourcesPanel({
     setDuplicate(null);
   }
 
-  async function handleCreate() {
+  function startEdit(res: Resource) {
+    setEditingResource(res);
+    setType(res.type);
+    setTitle(res.title);
+    setTargetPath(displayTarget(res.targetPath));
+    // Legacy resources saved with "system" are treated as "default" in the
+    // editor so "System default" is never offered as a competing default option.
+    setPreferredApp(
+      res.preferredApp === "system" ? "default" : res.preferredApp
+    );
+    setProfileName(res.profileName ?? "");
+    setSimilar([]);
+    setDuplicate(null);
+    setComposerOpen(true);
+  }
+
+  async function handleSubmit() {
     if (saving) return;
     if (!title.trim() || !targetPath.trim()) {
       titleRef.current?.focus();
@@ -236,18 +269,37 @@ export default function ResourcesPanel({
     }
     setSaving(true);
     try {
-      const resource = await createResource({
-        workspaceId: workspace.id,
-        type,
-        title,
-        targetPath,
-        preferredApp: type === "link" ? preferredApp : "default",
-        profileName:
-          type === "link" && supportsProfile(preferredApp) && profileName.trim()
-            ? profileName
-            : null,
-      });
-      setResources((prev) => [...prev, resource]);
+      if (editingResource) {
+        const patch: Parameters<typeof updateResource>[1] = {
+          type,
+          title,
+          targetPath,
+          preferredApp: type === "link" ? preferredApp : "default",
+        };
+        // Only write profileName when an explicit profile-capable browser is
+        // chosen; hiding the field on default/system must not delete the stored
+        // profile so switching back restores it.
+        if (type === "link" && supportsProfile(preferredApp)) {
+          patch.profileName = profileName;
+        }
+        const updated = await updateResource(editingResource.id, patch);
+        setResources((prev) =>
+          prev.map((r) => (r.id === updated.id ? updated : r))
+        );
+      } else {
+        const resource = await createResource({
+          workspaceId: workspace.id,
+          type,
+          title,
+          targetPath,
+          preferredApp: type === "link" ? preferredApp : "default",
+          profileName:
+            type === "link" && supportsProfile(preferredApp) && profileName.trim()
+              ? profileName
+              : null,
+        });
+        setResources((prev) => [...prev, resource]);
+      }
       resetComposer();
       setComposerOpen(false);
       targetRef.current?.focus();
@@ -312,10 +364,27 @@ export default function ResourcesPanel({
     }
   }
 
+  async function handleLinkLocalPath(id: string) {
+    onError(null);
+    setLinkingId(id);
+    try {
+      const updated = await linkResourceLocalPath(id);
+      if (updated) {
+        setResources((prev) =>
+          prev.map((r) => (r.id === updated.id ? updated : r))
+        );
+      }
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setLinkingId(null);
+    }
+  }
+
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Enter") {
       e.preventDefault();
-      void handleCreate();
+      void handleSubmit();
     } else if (e.key === "Escape") {
       e.preventDefault();
       setComposerOpen(false);
@@ -362,7 +431,24 @@ export default function ResourcesPanel({
             onReset={() => timer.reset(workspace.id)}
           />
           <button
-            onClick={() => setComposerOpen((v) => !v)}
+            type="button"
+            onClick={() => onShareWorkspace?.(workspace.id)}
+            title="Share workspace…"
+            aria-label="Share workspace…"
+            className="flex items-center justify-center rounded-md bg-raised/70 p-1.5 text-ink-muted ring-1 ring-rule-strong/50 transition-colors hover:bg-raised-hover hover:text-ink cursor-default"
+          >
+            <Share2 size={13} />
+          </button>
+          <button
+            onClick={() => {
+              if (composerOpen) {
+                setComposerOpen(false);
+                resetComposer();
+              } else {
+                resetComposer();
+                setComposerOpen(true);
+              }
+            }}
             className="flex items-center gap-1.5 rounded bg-accent/90 px-2.5 py-1 text-xs font-medium text-accent-on transition-colors hover:bg-accent-bright cursor-default"
           >
             {composerOpen ? <X size={13} /> : <Plus size={13} />}
@@ -441,46 +527,54 @@ export default function ResourcesPanel({
                   <select
                     value={preferredApp}
                     onChange={(e) => setPreferredApp(e.target.value as PreferredApp)}
-                    className="w-full rounded bg-raised px-2.5 py-1.5 text-[13px] text-ink outline-none ring-1 ring-transparent focus:ring-focus/50"
+                    className={`w-full rounded bg-raised px-2.5 py-1.5 text-[13px] text-ink outline-none ring-1 ring-transparent focus:ring-focus/50 ${
+                      supportsProfile(preferredApp) ? "" : "col-span-2"
+                    }`}
                   >
                     {browserOptions(preferredApp).map((app) => (
                       <option key={app} value={app}>
-                        {BROWSER_LABELS[app]}
-                        {app === "default" || availableBrowsers().includes(app)
-                          ? ""
-                          : " — not on this platform"}
+                        {app === "default"
+                          ? `Default (${browserLabel(effectiveGlobalBrowser)})`
+                          : `${browserLabel(app)}${
+                              availableBrowsers().includes(app)
+                                ? ""
+                                : " — not on this platform"
+                            }`}
                       </option>
                     ))}
                   </select>
-                  <input
-                    value={profileName}
-                    onChange={(e) => setProfileName(e.target.value)}
-                    onKeyDown={onKeyDown}
-                    maxLength={120}
-                    disabled={!supportsProfile(preferredApp)}
-                    placeholder={
-                      preferredApp === "firefox"
-                        ? "Profile name (optional)"
-                        : "Profile dir e.g. Profile 1"
-                    }
-                    className={`w-full rounded bg-raised px-2.5 py-1.5 text-[13px] placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50 ${
-                      supportsProfile(preferredApp)
-                        ? "text-ink-strong"
-                        : "cursor-not-allowed opacity-40"
-                    }`}
-                  />
+                  {supportsProfile(preferredApp) && (
+                    <input
+                      value={profileName}
+                      onChange={(e) => setProfileName(e.target.value)}
+                      onKeyDown={onKeyDown}
+                      maxLength={120}
+                      placeholder={
+                        preferredApp === "firefox"
+                          ? "Profile name (optional)"
+                          : "Profile dir e.g. Profile 1"
+                      }
+                      className="w-full rounded bg-raised px-2.5 py-1.5 text-[13px] text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
+                    />
+                  )}
                 </>
               )}
             </div>
 
             <div className="mt-3 flex justify-end">
               <button
-                onClick={() => void handleCreate()}
+                onClick={() => void handleSubmit()}
                 disabled={!title.trim() || !targetPath.trim() || saving}
                 className="flex items-center gap-1.5 rounded bg-positive px-3 py-1 text-xs font-medium text-accent-on transition-colors enabled:hover:bg-positive-ink disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {saving ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                Add
+                {saving ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : editingResource ? (
+                  <Check size={12} />
+                ) : (
+                  <Plus size={12} />
+                )}
+                {editingResource ? "Save" : "Add"}
               </button>
             </div>
           </div>
@@ -498,48 +592,78 @@ export default function ResourcesPanel({
           </div>
         ) : (
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-            {resources.map((res) => (
+            {resources.map((res) => {
+              const unlinked = isUnlinkedResource(res.type, res.targetPath);
+              const unlinkedTip = unlinked
+                ? (unlinkedReason(res.type, res.targetPath) ?? undefined)
+                : undefined;
+              return (
               <li
                 key={res.id}
                 {...dragProps(res.id)}
-                className={`group relative flex flex-col rounded-lg border bg-surface/70 transition-colors ${
-                  draggingId === res.id ? "opacity-40" : ""
-                } ${
+                className={`group relative flex flex-col rounded-lg border transition-colors ${
+                  unlinked ? "bg-surface/45" : "bg-surface/70"
+                } ${draggingId === res.id ? "opacity-40" : ""} ${
                   overId === res.id
                     ? "border-accent/70"
                     : "border-rule hover:border-rule-strong"
                 }`}
               >
-                <span
-                  role="button"
-                  tabIndex={-1}
-                  title="Delete resource"
-                  onClick={() => void handleDelete(res.id)}
-                  className="absolute top-1.5 right-1.5 rounded p-1 text-ink-faint opacity-0 transition-opacity hover:text-danger-ink group-hover:opacity-100"
-                >
-                  <Trash2 size={13} />
-                </span>
+                <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    title="Edit resource"
+                    onClick={() => startEdit(res)}
+                    className="rounded p-1 text-ink-faint hover:text-ink"
+                  >
+                    <Pencil size={13} />
+                  </span>
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    title="Delete resource"
+                    onClick={() => void handleDelete(res.id)}
+                    className="rounded p-1 text-ink-faint hover:text-danger-ink"
+                  >
+                    <Trash2 size={13} />
+                  </span>
+                </div>
 
                 {/* The card body copies; the launch buttons below are separate
                     so a click never has to choose between the two. */}
                 <div
                   onClick={() => void handleCopy(res)}
-                  title="Click to copy"
-                  className="flex min-w-0 cursor-default items-start gap-2.5 p-3 pr-8"
+                  title={unlinkedTip ?? "Click to copy"}
+                  className="flex min-w-0 cursor-default items-start gap-2.5 p-3 pr-14"
                 >
                   <span
                     className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded ${
                       res.type === "link"
                         ? "bg-accent/15 text-accent-ink"
                         : "bg-positive/15 text-positive-ink"
-                    }`}
+                    } ${unlinked ? "opacity-50" : ""}`}
                   >
                     {res.type === "link" ? <Globe size={14} /> : <Folder size={14} />}
                   </span>
                   <div className="min-w-0">
-                    <p className="truncate text-[13px] font-medium text-ink">
-                      {res.title}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p
+                        className={`truncate text-[13px] font-medium ${
+                          unlinked ? "text-ink-muted" : "text-ink"
+                        }`}
+                      >
+                        {res.title}
+                      </p>
+                      {unlinked && (
+                        <span
+                          title={unlinkedTip}
+                          className="shrink-0 rounded bg-caution/15 px-1.5 py-0.5 text-[10px] font-medium text-caution-ink"
+                        >
+                          Unlinked
+                        </span>
+                      )}
+                    </div>
                     <p className="truncate text-[11px] text-ink-faint">
                       {copiedId === res.id ? (
                         <span className="text-positive-ink">Copied to clipboard</span>
@@ -549,34 +673,55 @@ export default function ResourcesPanel({
                     </p>
                     {res.type === "link" && res.preferredApp !== "default" && (
                       <p className="mt-1 inline-block rounded bg-raised px-1.5 py-0.5 text-[10px] text-ink-muted">
-                        {BROWSER_LABELS[res.preferredApp]}
-                        {res.profileName ? ` · ${res.profileName}` : ""}
+                        {browserLabel(res.preferredApp)}
+                        {supportsProfile(res.preferredApp) && res.profileName
+                          ? ` · ${res.profileName}`
+                          : ""}
                       </p>
                     )}
                   </div>
                 </div>
 
+                {unlinked && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLinkLocalPath(res.id)}
+                    disabled={linkingId === res.id}
+                    className="mx-2 mb-1.5 flex items-center justify-center gap-1.5 rounded border border-caution/40 bg-caution/10 px-2 py-1.5 text-xs font-medium text-caution-ink transition-colors enabled:hover:border-caution/70 enabled:hover:bg-caution/20 disabled:opacity-50 cursor-default"
+                  >
+                    {linkingId === res.id ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Link2 size={12} />
+                    )}
+                    Link local path…
+                  </button>
+                )}
+
                 {res.type === "folder" ? (
                   <div className="m-2 mt-0 flex items-center gap-1.5">
                     <button
                       onClick={() => void handleLaunch(res.id, "ide")}
-                      disabled={launchingId === res.id}
-                      title="Open in custom IDE"
+                      disabled={launchingId === res.id || unlinked}
+                      aria-label="Open in custom IDE"
+                      title={unlinkedTip ?? "Open in custom IDE"}
                       className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-info-ink/60 enabled:hover:text-info-ink disabled:opacity-50 cursor-default"
                     >
                       <Code size={13} />
                     </button>
                     <button
                       onClick={() => void handleLaunch(res.id, "terminal")}
-                      disabled={launchingId === res.id}
-                      title={`Open in ${platform().terminalLabel}`}
+                      disabled={launchingId === res.id || unlinked}
+                      aria-label={`Open in ${platform().terminalLabel}`}
+                      title={unlinkedTip ?? `Open in ${platform().terminalLabel}`}
                       className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-positive/60 enabled:hover:text-positive-ink disabled:opacity-50 cursor-default"
                     >
                       <Terminal size={13} />
                     </button>
                     <button
                       onClick={() => void handleLaunch(res.id)}
-                      disabled={launchingId === res.id}
+                      disabled={launchingId === res.id || unlinked}
+                      title={unlinkedTip}
                       className="flex flex-1 items-center justify-center gap-1.5 rounded border border-accent/30 bg-accent/10 px-2 py-1.5 text-xs font-medium text-accent-ink transition-colors enabled:hover:border-accent/60 enabled:hover:bg-accent/20 enabled:hover:text-accent-bright disabled:opacity-50 cursor-default"
                     >
                       {launchingId === res.id ? (
@@ -590,7 +735,8 @@ export default function ResourcesPanel({
                 ) : (
                   <button
                     onClick={() => void handleLaunch(res.id)}
-                    disabled={launchingId === res.id}
+                    disabled={launchingId === res.id || unlinked}
+                    title={unlinkedTip}
                     className="m-2 mt-0 flex items-center justify-center gap-1.5 rounded border border-accent/30 bg-accent/10 px-2 py-1.5 text-xs font-medium text-accent-ink transition-colors enabled:hover:border-accent/60 enabled:hover:bg-accent/20 enabled:hover:text-accent-bright disabled:opacity-50 cursor-default"
                   >
                     {launchingId === res.id ? (
@@ -602,7 +748,8 @@ export default function ResourcesPanel({
                   </button>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
 

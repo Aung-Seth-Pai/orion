@@ -706,16 +706,29 @@ fn unseal_and_parse_backup(
 
     let json_payload = unseal_backup(json_payload, password)?;
 
-    let mut payload: BackupPayload =
-        serde_json::from_str(&json_payload).map_err(|e| format!("Invalid backup file: {e}"))?;
-
-    if payload.version != BACKUP_VERSION && payload.version != BACKUP_VERSION + 1 {
-        return Err(format!(
-            "Unsupported backup version {} (expected {BACKUP_VERSION} or {})",
-            payload.version,
-            BACKUP_VERSION + 1
-        ));
+    // Classify with Pack Codec first so a `.orionpack` (plaintext or encrypted,
+    // any packVersion) can never be misread by destructive Restore.
+    if crate::pack_codec::has_workspace_pack_marker(&json_payload) {
+        return Err(
+            "This file is a shared workspace pack (.orionpack), not a full personal backup. Open Share Workspaces → Import shared pack… to add its workspaces without replacing your data."
+                .into(),
+        );
     }
+
+    let mut payload = match crate::pack_codec::classify_plaintext(&json_payload)? {
+        crate::pack_codec::ClassifiedFile::FullBackup(payload) => payload,
+        crate::pack_codec::ClassifiedFile::WorkspacePack(_) => {
+            return Err(
+                "This file is a shared workspace pack (.orionpack), not a full personal backup. Open Share Workspaces → Import shared pack… to add its workspaces without replacing your data."
+                    .into(),
+            );
+        }
+        crate::pack_codec::ClassifiedFile::EncryptedNeedsPassword => {
+            return Err(
+                "This backup is encrypted. Enter the password it was exported with.".into(),
+            );
+        }
+    };
 
     drop_orphaned_rows(&mut payload);
     Ok(payload)

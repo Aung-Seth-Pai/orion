@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayTarget } from "./paths";
+import { displayTarget, isUnlinkedResource, unlinkedReason } from "./paths";
 
 describe("displayTarget", () => {
   it("turns a drive-letter file URL back into a native path", () => {
@@ -54,5 +54,40 @@ describe("displayTarget", () => {
     // the card it is rendered in.
     const malformed = "file:///C:/bad%path";
     expect(displayTarget(malformed)).toBe(malformed);
+  });
+});
+
+describe("isUnlinkedResource and unlinkedReason", () => {
+  it("treats portable stubs as unlinked on both Windows and macOS and web links as always linked", () => {
+    for (const os of ["windows", "macos"] as const) {
+      expect(isUnlinkedResource("link", "https://example.com", os)).toBe(false);
+      expect(isUnlinkedResource("link", "http://localhost:3000", os)).toBe(false);
+      expect(isUnlinkedResource("folder", "orion", os)).toBe(true);
+      expect(isUnlinkedResource("link", "file:cv.pdf", os)).toBe(true);
+      expect(isUnlinkedResource("link", "file://", os)).toBe(true);
+      expect(unlinkedReason("folder", "orion", os)).toMatch(/shared pack/i);
+      expect(unlinkedReason("link", "file:cv.pdf", os)).toMatch(/shared pack/i);
+      expect(unlinkedReason("link", "https://example.com", os)).toBeNull();
+    }
+  });
+
+  it("distinguishes native absolute paths from foreign-OS paths on Windows and macOS", () => {
+    // Windows host: drive + UNC paths are linked, POSIX paths are unlinked.
+    expect(isUnlinkedResource("folder", "C:\\Users\\alice\\orion", "windows")).toBe(false);
+    expect(isUnlinkedResource("folder", "\\\\nas\\share\\orion", "windows")).toBe(false);
+    expect(isUnlinkedResource("link", "file:///C:/Users/alice/cv.pdf", "windows")).toBe(false);
+    expect(isUnlinkedResource("link", "file://nas/share/cv.pdf", "windows")).toBe(false);
+    expect(isUnlinkedResource("folder", "/Users/alice/orion", "windows")).toBe(true);
+    expect(isUnlinkedResource("link", "file:///Users/alice/cv.pdf", "windows")).toBe(true);
+    expect(unlinkedReason("folder", "/Users/alice/orion", "windows")).toMatch(/Windows/i);
+
+    // macOS host: POSIX paths are linked, Windows drive + UNC paths are unlinked.
+    expect(isUnlinkedResource("folder", "/Users/alice/orion", "macos")).toBe(false);
+    expect(isUnlinkedResource("link", "file:///Users/alice/cv.pdf", "macos")).toBe(false);
+    expect(isUnlinkedResource("folder", "C:\\Users\\alice\\orion", "macos")).toBe(true);
+    expect(isUnlinkedResource("folder", "\\\\nas\\share\\orion", "macos")).toBe(true);
+    expect(isUnlinkedResource("link", "file:///C:/Users/alice/cv.pdf", "macos")).toBe(true);
+    expect(isUnlinkedResource("link", "file://nas/share/cv.pdf", "macos")).toBe(true);
+    expect(unlinkedReason("folder", "C:\\Users\\alice\\orion", "macos")).toMatch(/macOS/i);
   });
 });

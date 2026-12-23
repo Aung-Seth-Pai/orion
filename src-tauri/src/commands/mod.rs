@@ -6,6 +6,7 @@
 //! with a single stable surface regardless of internal layout.
 
 mod backup;
+mod packs;
 mod resources;
 mod scripts;
 mod search;
@@ -13,6 +14,7 @@ mod timers;
 mod workspaces;
 
 pub use backup::*;
+pub use packs::*;
 pub use resources::*;
 pub use scripts::*;
 pub use search::*;
@@ -29,7 +31,7 @@ use crate::platform;
 
 use search::{
     build_like_pattern, delete_vectors, model_root_dir, resource_index_text, spawn_index_item,
-    INDEX_SCRIPT, INDEX_WORKSPACE, MAX_QUERY_CHARS,
+    spawn_index_items, INDEX_SCRIPT, INDEX_WORKSPACE, MAX_QUERY_CHARS,
 };
 
 enum SqlValue {

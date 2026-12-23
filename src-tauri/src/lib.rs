@@ -2,12 +2,24 @@
 // width they build the index around.
 pub mod ai;
 mod alert;
+/// Pure browser resolution hierarchy for link resources, kept free of DB and
+/// Tauri types so every cell of the matrix is unit-testable on any host.
+pub mod browser_resolver;
 pub mod commands;
 /// Password-based encryption for the backup file, kept free of database and
 /// Tauri types so the whole format is reachable from a unit test.
 pub mod crypto;
 pub mod db;
 pub mod models;
+/// Pure path portability rules for `.orionpack` export and cross-OS unlinked
+/// resource detection.
+pub mod path_portability;
+/// Workspace pack (`.orionpack`) serialization and safety rules.
+pub mod pack_codec;
+/// Pure additive import planner and atomic SQLite apply for workspace packs.
+pub mod import_planner;
+/// Pure pre-export secret scanner for workspace automation scripts.
+pub mod secret_scanner;
 /// Every OS-specific behaviour in the app. See `platform/mod.rs` for the rule
 /// the rest of the crate follows: no other module's production code carries a
 /// `cfg(target_os)`.
@@ -18,14 +30,14 @@ mod tray;
 use commands::{
     create_resource, create_script, create_task, create_workspace, delete_env_var, delete_resource,
     delete_script, delete_task, delete_workspace, execute_script, export_all_data,
-    export_backup_to_file, find_resource_by_target, get_ai_status,
+    export_backup_to_file, export_pack_to_file, find_resource_by_target, get_ai_status,
     get_env_vars, get_resources, get_scripts, get_settings, get_tasks,
     get_all_workspace_times, get_platform_info, get_workspace_time, get_workspaces, import_data,
-    inspect_backup,
-    launch_resource,
+    import_workspace_pack, inspect_backup, launch_resource, link_resource_local_path,
     log_timer_session,
-    notify_timer_complete, open_log_folder, reindex_all, reorder_resources, reorder_scripts,
-    remove_ai_model, reorder_workspaces, reset_workspace_time, search_all,
+    notify_timer_complete, open_log_folder, preview_workspace_pack, reindex_all, reorder_resources,
+    reorder_scripts,
+    remove_ai_model, reorder_workspaces, reset_workspace_time, scan_pack_export, search_all,
     set_spotlight_shortcut,
     suggest_resources,
     set_env_var, toggle_autostart, update_resource, update_script, update_setting,
@@ -209,6 +221,7 @@ pub fn run() {
             };
             app.manage(database);
             app.manage(PendingAlert::default());
+            app.manage(commands::BrowserFallbackTracker::default());
 
             // Windows are created HERE, by hand, rather than by Tauri before
             // this hook runs.
@@ -288,6 +301,7 @@ pub fn run() {
             update_resource,
             delete_resource,
             launch_resource,
+            link_resource_local_path,
             get_scripts,
             create_script,
             update_script,
@@ -305,6 +319,10 @@ pub fn run() {
             update_setting,
             export_all_data,
             export_backup_to_file,
+            export_pack_to_file,
+            scan_pack_export,
+            preview_workspace_pack,
+            import_workspace_pack,
             import_data,
             inspect_backup,
             get_platform_info,

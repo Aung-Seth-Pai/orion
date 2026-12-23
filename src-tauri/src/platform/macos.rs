@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
-use super::{percent_encode_path, resolve_browser_exe};
+use super::{percent_encode_path, resolve_browser_exe, BrowserLaunchError};
 
 pub const OS: &str = "macos";
 
@@ -14,7 +14,7 @@ pub const OS: &str = "macos";
 /// could deliver.
 pub const RUNNABLE_SCRIPT_TYPES: &[&str] = &["zsh", "bash", "python", "node"];
 
-pub const PREFERRED_APPS: &[&str] = &["default", "safari", "chrome", "edge", "firefox"];
+pub const PREFERRED_APPS: &[&str] = &["default", "system", "safari", "chrome", "edge", "firefox"];
 
 pub const TERMINAL_LABEL: &str = "Terminal";
 pub const FILE_MANAGER_LABEL: &str = "Finder";
@@ -97,7 +97,11 @@ pub fn open_url_default(url: &str) -> Result<(), String> {
 /// happened to be frontmost. Invoking the bundled binary directly behaves the
 /// same way as the Windows path does, so a per-profile link means the same
 /// thing on both platforms.
-fn bundled_exe(app_name: &str, binary: &str, display: &str) -> Result<PathBuf, String> {
+fn bundled_exe(
+    app_name: &str,
+    binary: &str,
+    display: &str,
+) -> Result<PathBuf, BrowserLaunchError> {
     let home = std::env::var("HOME").unwrap_or_default();
     let relative = format!("{app_name}.app/Contents/MacOS/{binary}");
     resolve_browser_exe(
@@ -111,7 +115,11 @@ fn bundled_exe(app_name: &str, binary: &str, display: &str) -> Result<PathBuf, S
 
 /// Opens `url` in a specific browser, honouring `profile` where the browser
 /// supports it. `app` has already been validated against [`PREFERRED_APPS`].
-pub fn open_url_in(app: &str, url: &str, profile: Option<&str>) -> Result<(), String> {
+pub fn open_url_in(
+    app: &str,
+    url: &str,
+    profile: Option<&str>,
+) -> Result<(), BrowserLaunchError> {
     // Safari has no profile switch and no supported way to be driven by its
     // bundled binary, so it goes through `open` like the system default.
     if app == "safari" {
@@ -119,7 +127,14 @@ pub fn open_url_in(app: &str, url: &str, profile: Option<&str>) -> Result<(), St
             .args(["-a", "Safari", url])
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("failed to launch Safari: {e}"));
+            .map_err(|e| {
+                let msg = format!("failed to launch Safari: {e}");
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    BrowserLaunchError::NotFound(msg)
+                } else {
+                    BrowserLaunchError::Failed(msg)
+                }
+            });
     }
 
     let (exe, display) = match app {
@@ -129,7 +144,11 @@ pub fn open_url_in(app: &str, url: &str, profile: Option<&str>) -> Result<(), St
             "Edge",
         ),
         "firefox" => (bundled_exe("Firefox", "firefox", "Firefox")?, "Firefox"),
-        other => return Err(format!("Unknown preferred app '{other}'")),
+        other => {
+            return Err(BrowserLaunchError::Failed(format!(
+                "Unknown preferred app '{other}'"
+            )))
+        }
     };
 
     let mut command = Command::new(exe);
@@ -140,11 +159,14 @@ pub fn open_url_in(app: &str, url: &str, profile: Option<&str>) -> Result<(), St
             command.arg(format!("--profile-directory={profile}"));
         }
     }
-    command
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("failed to launch {display}: {e}"))
+    command.arg(url).spawn().map(|_| ()).map_err(|e| {
+        let msg = format!("failed to launch {display}: {e}");
+        if e.kind() == std::io::ErrorKind::NotFound {
+            BrowserLaunchError::NotFound(msg)
+        } else {
+            BrowserLaunchError::Failed(msg)
+        }
+    })
 }
 
 /// Spawns the user-configured IDE command against a path. A direct spawn is
@@ -256,6 +278,23 @@ pub fn file_url_from_native_path(path: &str) -> String {
 /// macOS before this port, so there is nothing to carry forward.
 pub fn legacy_data_dir() -> Option<PathBuf> {
     None
+}
+
+/// Current user's home directory, if set in the process environment.
+pub fn current_user_home_dir() -> Option<String> {
+    std::env::var("HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Current OS username, if set in the process environment.
+pub fn current_username() -> Option<String> {
+    std::env::var("USER")
+        .ok()
+        .or_else(|| std::env::var("LOGNAME").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Marks the tray icon as a template image so the system tints it — black on a

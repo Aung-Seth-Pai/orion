@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, KeyRound, Loader2, Plus, X } from "lucide-react";
 import { deleteEnvVar, getEnvVars, setEnvVar } from "../api/envvars";
 import type { EnvVar, Workspace } from "../types";
@@ -17,11 +17,14 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
   const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set());
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
+  const [showInputValue, setShowInputValue] = useState(false);
   const [saving, setSaving] = useState(false);
+  const valueInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let cancelled = false;
     setRevealedIds(new Set());
+    setShowInputValue(false);
     getEnvVars(workspace.id)
       .then((list) => !cancelled && setVars(list))
       .catch((e) => !cancelled && onError(String(e)))
@@ -31,6 +34,13 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace.id]);
+
+  function selectForEdit(envVar: EnvVar) {
+    setKey(envVar.envKey);
+    setValue("");
+    setShowInputValue(false);
+    valueInputRef.current?.focus();
+  }
 
   function toggleReveal(id: string) {
     setRevealedIds((prev) => {
@@ -84,6 +94,7 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
       });
       setKey("");
       setValue("");
+      setShowInputValue(false);
     } catch (e) {
       onError(String(e));
     } finally {
@@ -149,6 +160,7 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
             <ul className="space-y-1">
               {vars.map((v) => {
                 const isRevealed = revealedIds.has(v.id);
+                const isSelected = key.trim() === v.envKey;
                 const displayValue = !v.envValue
                   ? "«empty»"
                   : isRevealed
@@ -157,18 +169,45 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
                 return (
                   <li
                     key={v.id}
-                    className="group flex items-center gap-2 rounded bg-void/70 px-2.5 py-1.5 ring-1 ring-rule"
+                    onClick={(e) => {
+                      if (e.target instanceof HTMLElement && e.target.closest("button")) return;
+                      selectForEdit(v);
+                    }}
+                    className={`group flex items-center gap-1 rounded px-2.5 py-1.5 ring-1 transition-colors ${
+                      isSelected
+                        ? "bg-raised/70 ring-accent/60"
+                        : "bg-void/70 ring-rule hover:bg-raised/50"
+                    }`}
                   >
-                    <span className="shrink-0 font-mono text-[11px] text-accent-ink">
-                      {v.envKey}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-muted">
-                      = {displayValue}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => selectForEdit(v)}
+                      title={`Click to edit ${v.envKey}`}
+                      aria-label={`Edit ${v.envKey}`}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:text-ink-strong"
+                    >
+                      <span className="shrink-0 font-mono text-[11px] text-accent-ink">
+                        {v.envKey}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-muted">
+                        = {displayValue}
+                      </span>
+                      {!v.envValue && (
+                        <span
+                          title="No value set yet"
+                          className="shrink-0 rounded bg-caution/15 px-1.5 py-0.5 text-[10px] font-medium text-caution-ink"
+                        >
+                          Empty
+                        </span>
+                      )}
+                    </button>
                     {v.envValue && (
                       <button
                         type="button"
-                        onClick={() => toggleReveal(v.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleReveal(v.id);
+                        }}
                         title={
                           isRevealed
                             ? `Hide value for ${v.envKey}`
@@ -187,7 +226,10 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
                     )}
                     <button
                       type="button"
-                      onClick={() => void handleDelete(v.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDelete(v.id);
+                      }}
                       title={`Delete ${v.envKey}`}
                       aria-label={`Delete ${v.envKey}`}
                       className="shrink-0 rounded p-0.5 text-ink-faint opacity-0 transition-opacity hover:text-danger-ink focus-visible:opacity-100 group-hover:opacity-100"
@@ -213,15 +255,32 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
               className="w-28 min-w-0 rounded bg-raised px-2 py-1.5 font-mono text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
             />
             <span className="text-ink-faint">=</span>
-            <input
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              placeholder="value"
-              maxLength={4096}
-              spellCheck={false}
-              className="min-w-0 flex-1 rounded bg-raised px-2 py-1.5 font-mono text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
-            />
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <input
+                ref={valueInputRef}
+                type={showInputValue ? "text" : "password"}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder="value"
+                aria-label="Variable value"
+                autoComplete="off"
+                maxLength={4096}
+                spellCheck={false}
+                className="w-full min-w-0 rounded bg-raised py-1.5 pl-2 pr-7 font-mono text-xs text-ink-strong placeholder-ink-faint outline-none ring-1 ring-transparent focus:ring-focus/50"
+              />
+              <button
+                type="button"
+                onClick={() => setShowInputValue((prev) => !prev)}
+                title={showInputValue ? "Hide input value" : "Show input value"}
+                aria-label={showInputValue ? "Hide input value" : "Show input value"}
+                aria-pressed={showInputValue}
+                className="absolute right-1.5 rounded p-0.5 text-ink-faint transition-colors hover:text-ink"
+              >
+                {showInputValue ? <EyeOff size={13} /> : <Eye size={13} />}
+              </button>
+            </div>
             <button
+              type="button"
               onClick={() => void handleSave()}
               disabled={!key.trim() || saving}
               title="Set variable (Enter)"
@@ -232,7 +291,7 @@ export default function EnvVarsModal({ workspace, onClose, onError }: EnvVarsMod
             </button>
           </div>
           <p className="mt-1.5 text-[10px] text-ink-faint">
-            Setting an existing name updates its value.
+            Click a variable to edit, or enter a name to add or update its value.
           </p>
         </div>
       </div>

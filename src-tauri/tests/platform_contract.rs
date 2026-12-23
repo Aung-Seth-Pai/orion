@@ -376,3 +376,32 @@ fn unavailable_preferred_browsers_remain_storable_and_fall_back_to_system_defaul
         .unwrap();
     assert_eq!(stored_app, "safari");
 }
+
+#[test]
+fn system_browser_is_storable_offered_and_offered_sets_stay_within_storable_set() {
+    assert!(
+        platform::ALL_PREFERRED_APPS.contains(&"system"),
+        "'system' must be in ALL_PREFERRED_APPS"
+    );
+    assert!(
+        platform::PREFERRED_APPS.contains(&"system"),
+        "'system' must be in PREFERRED_APPS"
+    );
+    for app in platform::PREFERRED_APPS {
+        assert!(
+            platform::ALL_PREFERRED_APPS.contains(app),
+            "offered browser '{app}' must be a subset of ALL_PREFERRED_APPS"
+        );
+    }
+
+    let info = get_platform_info();
+    assert!(info.browsers.contains(&"system".to_string()));
+    assert!(info.browsers.contains(&"chrome".to_string()));
+    assert!(info.browsers.contains(&"edge".to_string()));
+    assert!(info.browsers.contains(&"firefox".to_string()));
+
+    #[cfg(target_os = "macos")]
+    assert!(info.browsers.contains(&"safari".to_string()));
+    #[cfg(target_os = "windows")]
+    assert!(!info.browsers.contains(&"safari".to_string()));
+}

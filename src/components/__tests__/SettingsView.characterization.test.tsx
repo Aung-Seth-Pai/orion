@@ -167,7 +167,12 @@ describe("SettingsView tabs and General preferences (E5)", () => {
     expect(
       screen.getByRole("button", { name: "Export data backup" })
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Import data…" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Restore backup…" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Import data…" })
+    ).not.toBeInTheDocument();
     expect(screen.queryByText("Semantic Search")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "General" }));

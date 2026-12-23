@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { Workspace } from "../types";
 import AiSearchSettingsTab from "./settings/AiSearchSettingsTab";
 import DataSettingsTab from "./settings/DataSettingsTab";
 import GeneralSettingsTab from "./settings/GeneralSettingsTab";
@@ -6,6 +7,8 @@ import GeneralSettingsTab from "./settings/GeneralSettingsTab";
 interface SettingsViewProps {
   onError: (message: string | null) => void;
   onDataReplaced: () => void;
+  onPackImported?: (firstWorkspaceId: string | null) => void;
+  workspaces?: Workspace[];
 }
 
 const TABS = ["general", "ai", "data"] as const;
@@ -18,6 +21,8 @@ const TAB_LABELS: Record<(typeof TABS)[number], string> = {
 export default function SettingsView({
   onError,
   onDataReplaced,
+  onPackImported,
+  workspaces = [],
 }: SettingsViewProps) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("general");
 
@@ -50,6 +55,8 @@ export default function SettingsView({
             <DataSettingsTab
               onError={onError}
               onDataReplaced={onDataReplaced}
+              onPackImported={onPackImported}
+              workspaces={workspaces}
             />
           )}
         </div>

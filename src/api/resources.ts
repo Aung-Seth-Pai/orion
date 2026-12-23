@@ -58,3 +58,12 @@ export function findResourceByTarget(
 ): Promise<ResourceSuggestion | null> {
   return invoke("find_resource_by_target", { resourceType, target });
 }
+
+/**
+ * Opens the native folder or file picker on the Rust side to attach a local
+ * path to an unlinked resource, returning the updated resource or `null` if
+ * cancelled.
+ */
+export function linkResourceLocalPath(id: string): Promise<Resource | null> {
+  return invoke("link_resource_local_path", { id });
+}

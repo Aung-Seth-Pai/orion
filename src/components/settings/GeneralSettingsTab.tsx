@@ -7,7 +7,13 @@ import {
   setSpotlightShortcut,
   updateSetting,
 } from "../../api/settings";
-import { platform } from "../../utils/platform";
+import {
+  browserLabel,
+  DEFAULT_BROWSER_SETTING_KEY,
+  globalBrowserOptions,
+  normalizeDefaultBrowser,
+  platform,
+} from "../../utils/platform";
 import ShortcutInput from "../ShortcutInput";
 import ThemePicker from "../ThemePicker";
 import { DebouncedPathInput, Toggle } from "./SettingsControls";
@@ -33,6 +39,7 @@ export default function GeneralSettingsTab({
     () => platform().defaultShortcut
   );
   const [startWithWindows, setStartWithWindows] = useState(false);
+  const [defaultBrowser, setDefaultBrowser] = useState("system");
   const [ideCommand, setIdeCommand] = useState(DEFAULT_IDE_FALLBACK);
   const [pythonPath, setPythonPath] = useState("");
   const [nodePath, setNodePath] = useState("");
@@ -50,6 +57,9 @@ export default function GeneralSettingsTab({
       .then((s) => {
         if (cancelled) return;
         setStartWithWindows(s[LAUNCH_ON_STARTUP_KEY] === "true");
+        setDefaultBrowser(
+          normalizeDefaultBrowser(s[DEFAULT_BROWSER_SETTING_KEY])
+        );
 
         setIdeCommand(s[DEFAULT_IDE_KEY]?.trim() || DEFAULT_IDE_FALLBACK);
         setPythonPath(s[PYTHON_PATH_KEY]?.trim() ?? "");
@@ -142,6 +152,19 @@ export default function GeneralSettingsTab({
     [startWithWindows, onError]
   );
 
+  const handleDefaultBrowserChange = useCallback(
+    (value: string) => {
+      const previous = defaultBrowser;
+      setDefaultBrowser(value);
+      onError(null);
+      updateSetting(DEFAULT_BROWSER_SETTING_KEY, value).catch((e) => {
+        onError(String(e));
+        setDefaultBrowser(previous);
+      });
+    },
+    [defaultBrowser, onError]
+  );
+
   const handleOpenLogs = useCallback(() => {
     invoke("open_log_folder").catch((e) => onError(String(e)));
   }, [onError]);
@@ -196,6 +219,32 @@ export default function GeneralSettingsTab({
         ) : (
           <Toggle checked={startWithWindows} onChange={handleToggleStartup} />
         )}
+      </div>
+
+      <div className="rounded-lg border border-rule bg-surface/70 p-4">
+        <label
+          htmlFor="default-browser"
+          className="block text-[13px] font-medium text-ink"
+        >
+          Default Browser
+        </label>
+        <p className="mt-0.5 mb-2 text-xs leading-relaxed text-ink-faint">
+          Opens web links set to follow the global default. Local files keep
+          opening in your system default app.
+        </p>
+        <select
+          id="default-browser"
+          value={defaultBrowser}
+          onChange={(e) => handleDefaultBrowserChange(e.target.value)}
+          disabled={!settingsLoaded}
+          className="w-56 rounded bg-raised px-2.5 py-1.5 text-[13px] text-ink outline-none ring-1 ring-transparent focus:ring-focus/50 disabled:opacity-40"
+        >
+          {globalBrowserOptions(defaultBrowser).map((browser) => (
+            <option key={browser} value={browser}>
+              {browserLabel(browser)}
+            </option>
+          ))}
+        </select>
       </div>
 
       <div className="rounded-lg border border-rule bg-surface/70 p-4">

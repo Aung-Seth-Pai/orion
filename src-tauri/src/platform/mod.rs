@@ -54,7 +54,21 @@ pub const ALL_SCRIPT_TYPES: &[&str] = &[
 /// Every `preferred_app` value Orion can store, across all platforms. As with
 /// script types, a resource set that names Safari survives a trip through a
 /// Windows install unchanged.
-pub const ALL_PREFERRED_APPS: &[&str] = &["default", "safari", "chrome", "edge", "firefox"];
+pub const ALL_PREFERRED_APPS: &[&str] =
+    &["default", "system", "safari", "chrome", "edge", "firefox"];
+
+/// Human-readable label for a stored browser preference id.
+pub fn browser_label(app: &str) -> &str {
+    match app {
+        "default" => "Global default",
+        "system" => "System default",
+        "safari" => "Safari",
+        "chrome" => "Chrome",
+        "edge" => "Edge",
+        "firefox" => "Firefox",
+        other => other,
+    }
+}
 
 /// Resolves a stored `preferred_app` to the browser this platform should
 /// actually launch. Any app unavailable on the current OS (for example,
@@ -134,6 +148,23 @@ pub(crate) fn percent_encode_path(path: &str) -> String {
     out
 }
 
+/// Distinguishes a missing/uninstalled browser executable from a general spawn
+/// failure so `launch_resource` can retry with the OS default only when a
+/// globally configured browser is not found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserLaunchError {
+    NotFound(String),
+    Failed(String),
+}
+
+impl BrowserLaunchError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::NotFound(msg) | Self::Failed(msg) => msg,
+        }
+    }
+}
+
 /// First existing file among `candidates`, or a message naming what to do.
 ///
 /// Shared because the shape of the problem is identical on both platforms —
@@ -141,15 +172,15 @@ pub(crate) fn percent_encode_path(path: &str) -> String {
 pub(crate) fn resolve_browser_exe(
     candidates: &[PathBuf],
     display_name: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, BrowserLaunchError> {
     for candidate in candidates {
         if candidate.is_file() {
             return Ok(candidate.clone());
         }
     }
-    Err(format!(
+    Err(BrowserLaunchError::NotFound(format!(
         "{display_name} was not found on this system. Install it or use the system default browser."
-    ))
+    )))
 }
 
 #[cfg(test)]

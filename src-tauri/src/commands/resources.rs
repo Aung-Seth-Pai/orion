@@ -3,14 +3,20 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use rusqlite::{params, params_from_iter};
-use tauri::{AppHandle, State};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tokio::task::spawn_blocking;
 
+use crate::browser_resolver::{
+    self, BrowserSource, BrowserTarget, DEFAULT_BROWSER_SETTING_KEY,
+};
 use crate::db::Db;
 use crate::models::{NewResource, Resource, ResourcePatch, ResourceSuggestion};
-use crate::platform;
+use crate::platform::{self, BrowserLaunchError};
 
 use super::{
     build_like_pattern, delete_vectors, lock_db, model_root_dir, resource_index_text,
@@ -643,6 +649,139 @@ pub fn delete_resource_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<
     Ok(rows > 0)
 }
 
+/// Which native OS picker to open when relinking an unlinked resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalPickerKind {
+    Folder,
+    File,
+}
+
+/// Maps a stored resource type to the native picker used for relinking.
+pub fn picker_kind_for_resource_type(resource_type: &str) -> Result<LocalPickerKind, String> {
+    match resource_type.trim().to_ascii_lowercase().as_str() {
+        "folder" => Ok(LocalPickerKind::Folder),
+        "link" => Ok(LocalPickerKind::File),
+        other => Err(format!(
+            "Invalid resource type '{other}' (expected 'link' or 'folder')"
+        )),
+    }
+}
+
+/// Connection-level core behind [`link_resource_local_path`]: verifies the
+/// resource exists, returns `Ok(None)` without mutating on cancel, or applies
+/// `chosen_path` through [`update_resource_in_conn`] so local file paths are
+/// normalized to `file://` URLs and validated consistently.
+pub fn link_resource_local_path_in_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+    chosen_path: Option<&str>,
+) -> Result<Option<Resource>, String> {
+    let resource_type: String = conn
+        .query_row(
+            "SELECT type FROM resources WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .map_err(|_| format!("Resource '{id}' not found"))?;
+    let _ = picker_kind_for_resource_type(&resource_type)?;
+
+    let Some(path) = chosen_path else {
+        return Ok(None);
+    };
+
+    let updated = update_resource_in_conn(
+        conn,
+        id,
+        ResourcePatch {
+            title: None,
+            target_path: Some(path.to_string()),
+            resource_type: None,
+            preferred_app: None,
+            profile_name: None,
+        },
+    )?;
+    Ok(Some(updated))
+}
+
+/// Opens the native folder or file picker (chosen by resource type) parented to
+/// the main window, normalizes the chosen path through the existing resource
+/// update path, and returns the updated resource (or `None` if cancelled).
+#[tauri::command]
+pub async fn link_resource_local_path(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<Option<Resource>, String> {
+    let picker_kind = {
+        let conn = db.0.clone();
+        let lookup_id = id.clone();
+        spawn_blocking(move || {
+            let guard = lock_db(&conn)?;
+            let resource_type: String = guard
+                .query_row(
+                    "SELECT type FROM resources WHERE id = ?1",
+                    params![lookup_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| format!("Resource '{lookup_id}' not found"))?;
+            picker_kind_for_resource_type(&resource_type)
+        })
+        .await
+        .map_err(|e| format!("background task failed: {e}"))??
+    };
+
+    let chosen = {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut builder = app.dialog().file();
+        if let Some(main_window) = app.get_webview_window("main") {
+            builder = builder.set_parent(&main_window);
+        }
+        match picker_kind {
+            LocalPickerKind::Folder => {
+                builder.pick_folder(move |path| {
+                    let _ = tx.send(path);
+                });
+            }
+            LocalPickerKind::File => {
+                builder.pick_file(move |path| {
+                    let _ = tx.send(path);
+                });
+            }
+        }
+        rx.await
+            .map_err(|_| "picker dialog closed unexpectedly".to_string())?
+    };
+
+    let Some(file_path) = chosen else {
+        return Ok(None);
+    };
+    let native_path = file_path
+        .into_path()
+        .map_err(|e| format!("invalid local path: {e}"))?
+        .to_string_lossy()
+        .into_owned();
+
+    let conn = db.0.clone();
+    let updated = spawn_blocking(move || {
+        let guard = lock_db(&conn)?;
+        link_resource_local_path_in_conn(&guard, &id, Some(&native_path))
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))??;
+
+    if let Some(ref resource) = updated {
+        spawn_index_item(
+            &db,
+            &app,
+            resource.id.clone(),
+            &resource.resource_type,
+            resource_index_text(&resource.title, &resource.target_path),
+        );
+    }
+
+    Ok(updated)
+}
+
 #[tauri::command]
 pub async fn delete_resource(db: State<'_, Db>, id: String) -> Result<bool, String> {
     let conn = db.0.clone();
@@ -657,12 +796,115 @@ pub async fn delete_resource(db: State<'_, Db>, id: String) -> Result<bool, Stri
 
 // --- Resource launching ----------------------------------------------------
 
+/// Event emitted to the frontend at most once per app session per browser when
+/// a link following the global default browser had to fall back to the OS
+/// default because that browser is not installed or unavailable.
+pub const BROWSER_FALLBACK_EVENT: &str = "orion-browser-fallback";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserFallbackNotice {
+    pub browser: String,
+    pub browser_label: String,
+}
+
+/// Tracks which global browsers have already emitted a fallback notice in the
+/// current app session so the user is told once per browser, not on every click.
+#[derive(Default)]
+pub struct BrowserFallbackTracker {
+    notified: Mutex<HashSet<String>>,
+}
+
+impl BrowserFallbackTracker {
+    pub fn should_notify(&self, browser: &str) -> bool {
+        let key = browser.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return false;
+        }
+        let Ok(mut set) = self.notified.lock() else {
+            return false;
+        };
+        set.insert(key)
+    }
+}
+
 struct LaunchTarget {
     resource_type: String,
     target_path: String,
     preferred_app: String,
     profile_name: Option<String>,
     default_ide: Option<String>,
+    default_browser: Option<String>,
+}
+
+/// Executes a resolved link launch with injectable launchers and fallback notice
+/// sink so every fallback and error branch is testable without spawning real OS
+/// browsers.
+#[allow(clippy::too_many_arguments)]
+fn execute_link_launch<FOs, FNamed, FNotify>(
+    url: &str,
+    preferred_app: &str,
+    profile_name: Option<&str>,
+    global_default_browser: Option<&str>,
+    launchable_browsers: &[&str],
+    tracker: &BrowserFallbackTracker,
+    open_default: FOs,
+    open_named: FNamed,
+    mut on_fallback_notice: FNotify,
+) -> Result<(), String>
+where
+    FOs: Fn(&str) -> Result<(), String>,
+    FNamed: Fn(&str, &str, Option<&str>) -> Result<(), BrowserLaunchError>,
+    FNotify: FnMut(BrowserFallbackNotice),
+{
+    let resolution = browser_resolver::resolve_browser(
+        preferred_app,
+        profile_name,
+        browser_resolver::url_scheme(url),
+        global_default_browser,
+        launchable_browsers,
+    );
+
+    let mut emit_once = |browser: &str| {
+        if tracker.should_notify(browser) {
+            on_fallback_notice(BrowserFallbackNotice {
+                browser: browser.to_string(),
+                browser_label: platform::browser_label(browser).to_string(),
+            });
+        }
+    };
+
+    match resolution.target {
+        BrowserTarget::OsDefault => {
+            open_default(url)?;
+            if resolution.fell_back_from_global {
+                if let Some(browser) = resolution.unavailable_global_browser.as_deref() {
+                    log::info!(
+                        "Global default browser '{browser}' is unavailable on {}; fell back to OS default",
+                        platform::OS
+                    );
+                    emit_once(browser);
+                }
+            }
+            Ok(())
+        }
+        BrowserTarget::Named {
+            browser,
+            profile,
+            source,
+        } => match open_named(&browser, url, profile.as_deref()) {
+            Ok(()) => Ok(()),
+            Err(BrowserLaunchError::NotFound(err)) if source == BrowserSource::Global => {
+                log::info!(
+                    "Global default browser '{browser}' was not found ({err}); retrying with OS default"
+                );
+                open_default(url)?;
+                emit_once(&browser);
+                Ok(())
+            }
+            Err(err) => Err(err.into_message()),
+        },
+    }
 }
 
 /// Validates the user-configured IDE command, then hands it to the platform to
@@ -681,7 +923,9 @@ fn spawn_ide(command_str: &str, target_path: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn launch_resource(
+    app: AppHandle,
     db: State<'_, Db>,
+    fallbacks: State<'_, BrowserFallbackTracker>,
     id: String,
     action_override: Option<String>,
 ) -> Result<String, String> {
@@ -693,9 +937,10 @@ pub async fn launch_resource(
         guard
             .query_row(
                 "SELECT r.type, r.target_path, r.preferred_app, r.profile_name,
-                        (SELECT value FROM app_settings WHERE key = 'default_ide')
+                        (SELECT value FROM app_settings WHERE key = 'default_ide'),
+                        (SELECT value FROM app_settings WHERE key = ?2)
                  FROM resources r WHERE r.id = ?1",
-                params![id],
+                params![id, DEFAULT_BROWSER_SETTING_KEY],
                 |row| {
                     Ok(LaunchTarget {
                         resource_type: row.get(0)?,
@@ -703,6 +948,7 @@ pub async fn launch_resource(
                         preferred_app: row.get(2)?,
                         profile_name: row.get(3)?,
                         default_ide: row.get(4)?,
+                        default_browser: row.get(5)?,
                     })
                 },
             )
@@ -716,6 +962,13 @@ pub async fn launch_resource(
         target.resource_type,
         action_override
     );
+
+    if crate::path_portability::is_unlinked_resource(&target.resource_type, &target.target_path) {
+        return Err(
+            "This local item is unlinked on this OS. Use \"Link local path…\" to attach it first."
+                .into(),
+        );
+    }
 
     match target.resource_type.as_str() {
         "folder" => {
@@ -781,30 +1034,19 @@ pub async fn launch_resource(
                 return Err("Refusing to launch: URL contains invalid characters".into());
             }
 
-            let app = target.preferred_app.as_str();
-
-            // A resource set written on another platform can name a browser
-            // this one has no launcher for — Safari on Windows, say. Falling
-            // back to the system default opens the link rather than refusing
-            // it, which is what the user wanted; the stored preference is left
-            // alone so it still works when they go back.
-            let app = platform::effective_browser(app);
-            if app != target.preferred_app.as_str() {
-                log::info!(
-                    "Resource '{log_id}' prefers '{}', which is not available on {}; \
-                     using the default browser",
-                    target.preferred_app,
-                    platform::OS
-                );
-            }
-
-            let launched = if app == "default" {
-                platform::open_url_default(url)
-            } else {
-                platform::open_url_in(app, url, target.profile_name.as_deref())
-            };
-
-            if let Err(e) = launched {
+            if let Err(e) = execute_link_launch(
+                url,
+                &target.preferred_app,
+                target.profile_name.as_deref(),
+                target.default_browser.as_deref(),
+                platform::PREFERRED_APPS,
+                fallbacks.inner(),
+                platform::open_url_default,
+                platform::open_url_in,
+                |notice| {
+                    let _ = app.emit(BROWSER_FALLBACK_EVENT, &notice);
+                },
+            ) {
                 log::error!("Launch failed for '{log_id}': {e}");
                 return Err(e);
             }
@@ -1167,5 +1409,240 @@ mod tests {
         assert!(validate_resource_fields("link", "", "https://x", "default").is_err());
         assert!(validate_resource_fields("link", "Doc", "https://\"; calc", "default").is_err());
         assert!(validate_resource_fields("folder", "F", "C:\\tmp", "default").is_ok());
+    }
+
+    // --- Browser resolver launch wiring & fallback notices -------------------
+
+    #[test]
+    fn uninstalled_global_browser_retries_with_os_default_and_notifies_once_per_browser() {
+        use std::cell::RefCell;
+
+        let tracker = BrowserFallbackTracker::default();
+        let os_calls = RefCell::new(Vec::<String>::new());
+        let named_calls = RefCell::new(Vec::<(String, Option<String>)>::new());
+        let notices = RefCell::new(Vec::<BrowserFallbackNotice>::new());
+
+        let win_browsers = &["default", "system", "chrome", "edge", "firefox"];
+
+        // First click with uninstalled global Firefox: retries OS default and notifies once.
+        execute_link_launch(
+            "https://example.com/1",
+            "default",
+            Some("Work"),
+            Some("firefox"),
+            win_browsers,
+            &tracker,
+            |url| {
+                os_calls.borrow_mut().push(url.to_string());
+                Ok(())
+            },
+            |app, _url, profile| {
+                named_calls
+                    .borrow_mut()
+                    .push((app.to_string(), profile.map(String::from)));
+                Err(BrowserLaunchError::NotFound(
+                    "Firefox was not found on this system.".into(),
+                ))
+            },
+            |notice| notices.borrow_mut().push(notice),
+        )
+        .expect("global-sourced not-found should fall back to OS default");
+
+        // Second click with the same uninstalled global Firefox: retries OS default, NO second notice.
+        execute_link_launch(
+            "https://example.com/2",
+            "default",
+            None,
+            Some("firefox"),
+            win_browsers,
+            &tracker,
+            |url| {
+                os_calls.borrow_mut().push(url.to_string());
+                Ok(())
+            },
+            |app, _url, profile| {
+                named_calls
+                    .borrow_mut()
+                    .push((app.to_string(), profile.map(String::from)));
+                Err(BrowserLaunchError::NotFound(
+                    "Firefox was not found on this system.".into(),
+                ))
+            },
+            |notice| notices.borrow_mut().push(notice),
+        )
+        .expect("second click should also fall back to OS default");
+
+        // Switching global default to uninstalled Chrome notifies once for Chrome.
+        execute_link_launch(
+            "https://example.com/3",
+            "default",
+            None,
+            Some("chrome"),
+            win_browsers,
+            &tracker,
+            |url| {
+                os_calls.borrow_mut().push(url.to_string());
+                Ok(())
+            },
+            |_app, _url, _profile| {
+                Err(BrowserLaunchError::NotFound(
+                    "Chrome was not found on this system.".into(),
+                ))
+            },
+            |notice| notices.borrow_mut().push(notice),
+        )
+        .expect("chrome fallback should succeed");
+
+        assert_eq!(
+            *os_calls.borrow(),
+            vec![
+                "https://example.com/1",
+                "https://example.com/2",
+                "https://example.com/3",
+            ]
+        );
+        // Profile was suppressed for global-sourced launches.
+        assert_eq!(
+            *named_calls.borrow(),
+            vec![("firefox".into(), None), ("firefox".into(), None)]
+        );
+        assert_eq!(
+            *notices.borrow(),
+            vec![
+                BrowserFallbackNotice {
+                    browser: "firefox".into(),
+                    browser_label: "Firefox".into(),
+                },
+                BrowserFallbackNotice {
+                    browser: "chrome".into(),
+                    browser_label: "Chrome".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_uninstalled_browser_returns_existing_not_found_error_without_fallback_or_notice() {
+        use std::cell::RefCell;
+
+        let tracker = BrowserFallbackTracker::default();
+        let os_called = RefCell::new(false);
+        let noticed = RefCell::new(false);
+        let win_browsers = &["default", "system", "chrome", "edge", "firefox"];
+
+        let err = execute_link_launch(
+            "https://example.com",
+            "firefox",
+            Some("Work"),
+            Some("chrome"),
+            win_browsers,
+            &tracker,
+            |_url| {
+                *os_called.borrow_mut() = true;
+                Ok(())
+            },
+            |app, _url, profile| {
+                assert_eq!(app, "firefox");
+                assert_eq!(profile, Some("Work"));
+                Err(BrowserLaunchError::NotFound(
+                    "Firefox was not found on this system. Install it or use the system default browser.".into(),
+                ))
+            },
+            |_notice| {
+                *noticed.borrow_mut() = true;
+            },
+        )
+        .unwrap_err();
+
+        assert!(err.contains("Firefox was not found"), "{err}");
+        assert!(!*os_called.borrow());
+        assert!(!*noticed.borrow());
+    }
+
+    #[test]
+    fn unavailable_platform_global_browser_opens_os_default_and_notifies_once() {
+        use std::cell::RefCell;
+
+        let tracker = BrowserFallbackTracker::default();
+        let os_calls = RefCell::new(0usize);
+        let notices = RefCell::new(Vec::<BrowserFallbackNotice>::new());
+        let win_browsers = &["default", "system", "chrome", "edge", "firefox"];
+
+        for _ in 0..2 {
+            execute_link_launch(
+                "https://example.com",
+                "default",
+                None,
+                Some("safari"),
+                win_browsers,
+                &tracker,
+                |_url| {
+                    *os_calls.borrow_mut() += 1;
+                    Ok(())
+                },
+                |_app, _url, _profile| panic!("unavailable browser must not call open_named"),
+                |notice| notices.borrow_mut().push(notice),
+            )
+            .unwrap();
+        }
+
+        assert_eq!(*os_calls.borrow(), 2);
+        assert_eq!(
+            *notices.borrow(),
+            vec![BrowserFallbackNotice {
+                browser: "safari".into(),
+                browser_label: "Safari".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn file_links_follow_os_default_when_on_default_and_honour_explicit_browser() {
+        use std::cell::RefCell;
+
+        let tracker = BrowserFallbackTracker::default();
+        let os_calls = RefCell::new(Vec::<String>::new());
+        let named_calls = RefCell::new(Vec::<(String, Option<String>)>::new());
+        let win_browsers = &["default", "system", "chrome", "edge", "firefox"];
+
+        execute_link_launch(
+            "file:///C:/docs/manual.pdf",
+            "default",
+            Some("Profile 1"),
+            Some("chrome"),
+            win_browsers,
+            &tracker,
+            |url| {
+                os_calls.borrow_mut().push(url.to_string());
+                Ok(())
+            },
+            |_app, _url, _profile| panic!("file:// on default must not call named browser"),
+            |_notice| panic!("file:// on default must not emit fallback notice"),
+        )
+        .unwrap();
+
+        execute_link_launch(
+            "file:///C:/docs/manual.pdf",
+            "chrome",
+            Some("Profile 1"),
+            Some("firefox"),
+            win_browsers,
+            &tracker,
+            |_url| panic!("explicit browser on file:// must not call OS default"),
+            |app, _url, profile| {
+                named_calls
+                    .borrow_mut()
+                    .push((app.to_string(), profile.map(String::from)));
+                Ok(())
+            },
+            |_notice| panic!("explicit browser must not emit fallback notice"),
+        )
+        .unwrap();
+
+        assert_eq!(*os_calls.borrow(), vec!["file:///C:/docs/manual.pdf"]);
+        assert_eq!(
+            *named_calls.borrow(),
+            vec![("chrome".into(), Some("Profile 1".into()))]
+        );
     }
 }
