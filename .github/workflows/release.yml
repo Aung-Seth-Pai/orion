@@ -35,6 +35,9 @@ jobs:
   preflight:
     name: Preflight
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.check.outputs.tag }}
       version: ${{ steps.check.outputs.version }}
@@ -42,6 +45,7 @@ jobs:
       matrix: ${{ steps.check.outputs.matrix }}
       run_windows: ${{ steps.check.outputs.run_windows }}
       run_macos: ${{ steps.check.outputs.run_macos }}
+      run_verify: ${{ steps.verify_gate.outputs.run_verify }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +87,7 @@ jobs:
             "+refs/heads/main:refs/remotes/origin/main"
           TAG_COMMIT="$(git rev-list -n 1 "refs/tags/${TARGET_TAG}")"
           git checkout --detach "$TAG_COMMIT"
+          TAG_TREE="$(git rev-parse "${TAG_COMMIT}^{tree}")"
 
           # Verify the tagged commit is an ancestor of origin/main.
           if ! git merge-base --is-ancestor "$TAG_COMMIT" refs/remotes/origin/main; then
@@ -125,9 +130,112 @@ jobs:
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
           echo "run_windows=$run_windows" >> "$GITHUB_OUTPUT"
           echo "run_macos=$run_macos" >> "$GITHUB_OUTPUT"
+          echo "tag_commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "tag_tree=$TAG_TREE" >> "$GITHUB_OUTPUT"
+
+      # Skip Stage 2 (`verify`) only when a prior `CI` (ci.yml) run already
+      # succeeded on the exact same Git tree SHA with every requested platform
+      # target green. Any API error or missing target falls back to running verify.
+      - name: Check if CI already verified this exact tree
+        id: verify_gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_COMMIT: ${{ steps.check.outputs.tag_commit }}
+          TAG_TREE: ${{ steps.check.outputs.tag_tree }}
+          RUN_WINDOWS: ${{ steps.check.outputs.run_windows }}
+          RUN_MACOS: ${{ steps.check.outputs.run_macos }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from __future__ import annotations
+
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          api_url = os.environ["GITHUB_API_URL"].rstrip("/")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          tag_commit = os.environ["TAG_COMMIT"].strip()
+          tag_tree = os.environ["TAG_TREE"].strip()
+          run_windows = os.environ.get("RUN_WINDOWS", "true").strip().lower() == "true"
+          run_macos = os.environ.get("RUN_MACOS", "true").strip().lower() == "true"
+          github_output = Path(os.environ["GITHUB_OUTPUT"])
+
+          required_jobs: set[str] = set()
+          if run_windows:
+              required_jobs.add("x86_64-pc-windows-msvc")
+          if run_macos:
+              required_jobs.add("aarch64-apple-darwin")
+
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "orion-release-pipeline",
+          }
+
+          def api_get(path: str) -> dict:
+              req = urllib.request.Request(f"{api_url}{path}", headers=headers, method="GET")
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def already_verified() -> bool:
+              if not required_jobs or not tag_tree:
+                  return False
+              try:
+                  runs_resp = api_get(
+                      f"/repos/{repo}/actions/workflows/ci.yml/runs?status=success&per_page=30"
+                  )
+              except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                  print(f"CI lookup failed ({exc}); falling back to Stage 2 verify.")
+                  return False
+
+              for run in runs_resp.get("workflow_runs") or []:
+                  if run.get("conclusion") != "success":
+                      continue
+                  head_sha = str(run.get("head_sha") or "")
+                  head_tree = str((run.get("head_commit") or {}).get("tree_id") or "")
+                  if head_tree != tag_tree and head_sha != tag_commit:
+                      continue
+                  run_id = run.get("id")
+                  if not run_id:
+                      continue
+                  try:
+                      jobs_resp = api_get(
+                          f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
+                      )
+                  except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                      print(f"CI jobs lookup failed for run {run_id} ({exc}); continuing.")
+                      continue
+                  passed_jobs = {
+                      str(job.get("name") or "")
+                      for job in (jobs_resp.get("jobs") or [])
+                      if job.get("conclusion") == "success"
+                  }
+                  if required_jobs.issubset(passed_jobs):
+                      print(
+                          f"Skipping Stage 2 verify: CI run #{run.get('run_number')} (id={run_id}) "
+                          f"already passed {sorted(required_jobs)} on exact tree {tag_tree[:12]}."
+                      )
+                      return True
+              print(
+                  f"No passing CI run found for exact tree {tag_tree[:12]} covering "
+                  f"{sorted(required_jobs)}; running Stage 2 verify."
+              )
+              return False
+
+          run_verify = "false" if already_verified() else "true"
+          with open(github_output, "ab") as fh:
+              fh.write(f"run_verify={run_verify}\n".encode("utf-8"))
+          PY
 
   verify:
     needs: preflight
+    if: needs.preflight.outputs.run_verify == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
@@ -190,6 +298,7 @@ jobs:
 
   prepare-release:
     needs: [preflight, verify]
+    if: ${{ needs.preflight.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     name: Prepare Release
     runs-on: ubuntu-latest
     environment: release

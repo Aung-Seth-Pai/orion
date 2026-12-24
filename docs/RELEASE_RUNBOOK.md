@@ -12,7 +12,7 @@ This runbook is the step-by-step operational reference for cutting, verifying, p
 | Local / CI preflight check (Module 1) | `python scripts/release_version.py preflight <vX.Y.Z[-prerelease]>` | Validates tag syntax, 5-manifest parity, `RELEASE_NOTES.md` line 1, and `prerelease` flag. |
 | Post-build bundle & checksum CLI (Module 2) | `scripts/release_verify.py` | Subcommands: `verify-macos`, `verify-windows`, `checksums`, `download-release-asset`, `upload-release-asset`. |
 | Full local verification suite | `bash ralph/check.sh` | Runs `ralph/expectations.py check`, `ralph/check_map.py`, Python `unittest`, `npm run build`, `npm test`, `cargo test`, and `cargo clippy -- -D warnings`. |
-| PR & `main` CI workflow (`CI`) | `.github/workflows/ci.yml` | Required checks: `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`. Read-only, zero secrets. |
+| PR CI workflow (`CI`) | `.github/workflows/ci.yml` | Required checks on PRs to `main` (plus manual dispatch): `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`. Read-only, zero secrets. |
 | Branch test-build workflow (`Test build`) | `.github/workflows/test-build.yml` | Manual `workflow_dispatch` from any branch. Input: `platform` (`macos`, `windows`, `both`). Zero secrets. |
 | Production release workflow (`Release Orion`) | `.github/workflows/release.yml` | Triggers on pushed `v*` tags or `workflow_dispatch` with inputs `tag` and `platforms` (`both`, `windows`, `macos`). |
 | Primary desktop config | `src-tauri/tauri.conf.json` | Keeps Windows auto-updater public key, endpoint, and `createUpdaterArtifacts: true` intact. |
@@ -86,7 +86,7 @@ Confirm both exit `0`. (`bash ralph/check.sh` runs `ralph/expectations.py check`
 2. Wait for `.github/workflows/ci.yml` (`CI`) to pass both required branch-protection checks:
    - `x86_64-pc-windows-msvc`
    - `aarch64-apple-darwin`
-3. Merge the PR into `main` and confirm post-merge `CI` on `main` is green.
+3. Merge the PR into `main`. (No duplicate post-merge `CI` run fires on `main`, and Stage 1 `preflight` automatically detects the passing PR `CI` run on the exact same Git tree.)
 
 ### Step 5: Push an admin-created `v*` tag from `main`
 
@@ -105,11 +105,11 @@ git push origin v0.6.0
 
 Open **Actions → Release Orion** and watch the four sequential stages:
 
-1. **Stage 1 — `preflight` (`Preflight`, `ubuntu-latest`, `contents: read`, zero secrets):**
-   - Validates strict `vX.Y.Z[-prerelease]` syntax, confirms `refs/tags/<tag>` exists on `origin`, checks out the exact tagged commit, verifies it is an ancestor of `origin/main`, runs `scripts/release_version.py preflight`, and runs `ralph/expectations.py check` + `ralph/check_map.py`.
+1. **Stage 1 — `preflight` (`Preflight`, `ubuntu-latest`, read-only, zero secrets):**
+   - Validates strict `vX.Y.Z[-prerelease]` syntax, confirms `refs/tags/<tag>` exists on `origin`, checks out the exact tagged commit, verifies it is an ancestor of `origin/main`, runs `scripts/release_version.py preflight`, runs `ralph/expectations.py check` + `ralph/check_map.py`, and checks via GitHub Actions API whether `CI` (`ci.yml`) already passed every requested platform target on the exact same Git tree SHA (`run_verify=false` skips Stage 2; otherwise `run_verify=true`).
 2. **Stage 2 — `verify` (`Verify (x86_64-pc-windows-msvc)` & `Verify (aarch64-apple-darwin)`, `contents: read`, zero secrets):**
-   - Checks out `refs/tags/<tag>` with full history and runs `npm ci`, `npm run build`, `npm test`, Python `unittest`, `cargo test`, and `cargo clippy -- -D warnings`.
-   - If verification fails on either platform, the pipeline halts before entering `environment: release` or creating any Draft release.
+   - Automatically skipped when Stage 1 confirmed `CI` already passed every requested target on the exact same Git tree SHA. Otherwise checks out `refs/tags/<tag>` with full history and runs `npm ci`, `npm run build`, `npm test`, Python `unittest`, `cargo test`, and `cargo clippy -- -D warnings`.
+   - If verification runs and fails on either platform, the pipeline halts before entering `environment: release` or creating any Draft release.
 3. **Stage 3 — `prepare-release` (`Prepare Release`, `ubuntu-latest`, `environment: release`, `contents: write`):**
    - Approve the `release` environment deployment gate if required.
    - Creates a single Draft GitHub Release titled `Orion vX.Y.Z` with `RELEASE_NOTES.md` and the auto-detected `prerelease` flag, outputting `release_id` so Windows and macOS runners never race to create duplicate drafts.

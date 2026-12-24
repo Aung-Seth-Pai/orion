@@ -3,13 +3,11 @@ name: CI
 # The point of this workflow is to stop the macOS build rotting between
 # releases. Orion is developed on Windows, so without a macOS job the first
 # sign of a broken port would be a failed release — by which time the tag is
-# already pushed. Running both platforms on every PR to main and every push to
-# main catches Windows-only assumptions before merge without running duplicate
-# builds for branch pushes.
+# already pushed. Running both platforms on every PR to main (plus manual
+# dispatch) catches Windows-only assumptions before merge without duplicating
+# runs on post-merge main pushes.
 on:
   pull_request:
-    branches: [main]
-  push:
     branches: [main]
   workflow_dispatch:
 
