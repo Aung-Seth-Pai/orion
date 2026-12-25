@@ -99,19 +99,15 @@ class TestCiWorkflowContracts(unittest.TestCase):
         self.assertIsInstance(triggers, dict, "ci.yml must define an 'on' mapping")
         self.assertEqual(
             set(triggers.keys()),
-            {"pull_request", "push", "workflow_dispatch"},
-            "ci.yml must trigger only on pull_request, push, and workflow_dispatch",
+            {"pull_request", "workflow_dispatch"},
+            "ci.yml must trigger only on pull_request to main and workflow_dispatch (no duplicate post-merge push runs)",
         )
         self.assertNotIn("pull_request_target", triggers)
+        self.assertNotIn("push", triggers)
         self.assertEqual(
             triggers["pull_request"],
             {"branches": ["main"]},
             "pull_request trigger must target main branch",
-        )
-        self.assertEqual(
-            triggers["push"],
-            {"branches": ["main"]},
-            "push trigger must target main only (no duplicate '**' branch pushes)",
         )
 
     def test_concurrency_cancels_only_pull_requests_and_never_main(self) -> None:
@@ -518,16 +514,32 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
         # Stages 1 and 2: read-only, no release environment
         for name, job in (("preflight", preflight), ("verify", verify)):
             if "permissions" in job:
-                self.assertEqual(
-                    job["permissions"],
-                    {"contents": "read"},
-                    f"{name} must not elevate permissions beyond contents: read",
+                perms = job["permissions"]
+                self.assertIsInstance(perms, dict)
+                self.assertTrue(
+                    all(level == "read" for level in perms.values()),
+                    f"{name} must keep all permissions strictly read-only",
+                )
+                self.assertTrue(
+                    set(perms.keys()).issubset({"contents", "actions"}),
+                    f"{name} must not request permissions beyond contents/actions read",
                 )
             self.assertNotIn(
                 "environment",
                 job,
                 f"{name} must not enter the protected release environment",
             )
+
+        # Conditional Stage 2 skip + fail-closed Stage 3 gate
+        self.assertIn(
+            "needs.preflight.outputs.run_verify == 'true'",
+            str(verify.get("if", "")),
+            "verify must be gated on preflight's run_verify output",
+        )
+        prepare_if = str(prepare.get("if", ""))
+        self.assertIn("needs.preflight.result == 'success'", prepare_if)
+        self.assertIn("needs.verify.result == 'success'", prepare_if)
+        self.assertIn("needs.verify.result == 'skipped'", prepare_if)
 
         # Stages 3 and 4: release environment + contents: write
         for name, job in (
@@ -591,6 +603,7 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
             "matrix",
             "run_windows",
             "run_macos",
+            "run_verify",
         ):
             self.assertIn(
                 required_output,
@@ -625,6 +638,177 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
         self.assertIn("--github-output", all_runs)
         self.assertIn("ralph/expectations.py check", all_runs)
         self.assertIn("ralph/check_map.py", all_runs)
+
+        # Exercise the verify_gate Python heredoc in an isolated socket-free subprocess.
+        gate_steps = [s for s in steps if s.get("id") == "verify_gate"]
+        self.assertEqual(len(gate_steps), 1, "preflight must include id: verify_gate step")
+        gate_script = _extract_python_heredoc(str(gate_steps[0].get("run", "")))
+        self.assertIsNotNone(gate_script, "verify_gate must embed a verifiable python3 heredoc")
+        assert gate_script is not None
+
+        gate_harness = (
+            "import json, os, urllib.error, urllib.request\n"
+            "from pathlib import Path\n"
+            "cfg = json.loads(Path(os.environ['MOCK_CONFIG_PATH']).read_text(encoding='utf-8'))\n"
+            "class FakeResp:\n"
+            "    def __init__(self, payload):\n"
+            "        self._raw = json.dumps(payload).encode('utf-8')\n"
+            "    def read(self):\n"
+            "        return self._raw\n"
+            "    def __enter__(self):\n"
+            "        return self\n"
+            "    def __exit__(self, *args):\n"
+            "        return None\n"
+            "def fake_urlopen(req, timeout=None):\n"
+            "    if cfg.get('fail'):\n"
+            "        raise urllib.error.URLError('network down')\n"
+            "    url = req.full_url\n"
+            "    if '/actions/workflows/ci.yml/runs' in url:\n"
+            "        return FakeResp({'workflow_runs': cfg.get('runs', [])})\n"
+            "    for run_id, jobs in cfg.get('jobs_by_run', {}).items():\n"
+            "        if f'/actions/runs/{run_id}/jobs' in url:\n"
+            "            return FakeResp({'jobs': jobs})\n"
+            "    return FakeResp({'jobs': []})\n"
+            "urllib.request.urlopen = fake_urlopen\n"
+            "code = Path(os.environ['GATE_SCRIPT_PATH']).read_text(encoding='utf-8')\n"
+            "exec(compile(code, 'verify_gate', 'exec'), {'__name__': '__main__'})\n"
+        )
+
+        def run_gate(
+            *,
+            tag_commit: str,
+            tag_tree: str,
+            run_windows: str = "true",
+            run_macos: str = "true",
+            cfg: dict,
+        ) -> str:
+            with tempfile.TemporaryDirectory(prefix="orion_gate_") as tmp:
+                tmp_path = Path(tmp)
+                script_path = tmp_path / "gate.py"
+                script_path.write_text(gate_script, encoding="utf-8")
+                cfg_path = tmp_path / "cfg.json"
+                cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+                gh_out = tmp_path / "github_output.txt"
+                env = os.environ.copy()
+                env.update(
+                    {
+                        "GITHUB_API_URL": "https://api.github.test",
+                        "GITHUB_REPOSITORY": "example/orion",
+                        "GITHUB_OUTPUT": str(gh_out),
+                        "GH_TOKEN": "test-token",
+                        "TAG_COMMIT": tag_commit,
+                        "TAG_TREE": tag_tree,
+                        "RUN_WINDOWS": run_windows,
+                        "RUN_MACOS": run_macos,
+                        "MOCK_CONFIG_PATH": str(cfg_path),
+                        "GATE_SCRIPT_PATH": str(script_path),
+                    }
+                )
+                proc = subprocess.run(
+                    [sys.executable, "-c", gate_harness],
+                    cwd=str(tmp_path),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                outputs_map = dict(
+                    line.split("=", 1)
+                    for line in gh_out.read_text(encoding="utf-8").splitlines()
+                    if "=" in line
+                )
+                return outputs_map["run_verify"]
+
+        # 1. Exact tree SHA matched with both targets green -> skip Stage 2 verify.
+        self.assertEqual(
+            run_gate(
+                tag_commit="merge_sha_1",
+                tag_tree="tree_abc",
+                cfg={
+                    "runs": [
+                        {
+                            "id": 101,
+                            "run_number": 28,
+                            "conclusion": "success",
+                            "head_sha": "pr_head_sha",
+                            "head_commit": {"tree_id": "tree_abc"},
+                        }
+                    ],
+                    "jobs_by_run": {
+                        "101": [
+                            {"name": "x86_64-pc-windows-msvc", "conclusion": "success"},
+                            {"name": "aarch64-apple-darwin", "conclusion": "success"},
+                        ]
+                    },
+                },
+            ),
+            "false",
+        )
+
+        # 2. Only Windows passed when both platforms requested -> must still run Stage 2 verify.
+        self.assertEqual(
+            run_gate(
+                tag_commit="merge_sha_1",
+                tag_tree="tree_abc",
+                cfg={
+                    "runs": [
+                        {
+                            "id": 102,
+                            "run_number": 29,
+                            "conclusion": "success",
+                            "head_sha": "pr_head_sha",
+                            "head_commit": {"tree_id": "tree_abc"},
+                        }
+                    ],
+                    "jobs_by_run": {
+                        "102": [
+                            {"name": "x86_64-pc-windows-msvc", "conclusion": "success"},
+                            {"name": "aarch64-apple-darwin", "conclusion": "cancelled"},
+                        ]
+                    },
+                },
+            ),
+            "true",
+        )
+
+        # 3. Different tree SHA -> must run Stage 2 verify.
+        self.assertEqual(
+            run_gate(
+                tag_commit="merge_sha_2",
+                tag_tree="tree_xyz",
+                cfg={
+                    "runs": [
+                        {
+                            "id": 103,
+                            "run_number": 30,
+                            "conclusion": "success",
+                            "head_sha": "other_sha",
+                            "head_commit": {"tree_id": "tree_abc"},
+                        }
+                    ],
+                    "jobs_by_run": {
+                        "103": [
+                            {"name": "x86_64-pc-windows-msvc", "conclusion": "success"},
+                            {"name": "aarch64-apple-darwin", "conclusion": "success"},
+                        ]
+                    },
+                },
+            ),
+            "true",
+        )
+
+        # 4. GitHub API error -> fail safe by running Stage 2 verify.
+        self.assertEqual(
+            run_gate(
+                tag_commit="merge_sha_1",
+                tag_tree="tree_abc",
+                cfg={"fail": True},
+            ),
+            "true",
+        )
 
     def test_stage_2_verify_checks_out_exact_tag_and_runs_full_checks_with_caches(
         self,
