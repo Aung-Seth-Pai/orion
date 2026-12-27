@@ -10,9 +10,11 @@ use tokio::task::spawn_blocking;
 
 use crate::db::Db;
 use crate::import_planner::{
-    apply_import_plan, build_preview, load_recipient_snapshot, plan_import, ImportPackInput,
-    ImportPlan, PackFileKind, PackImportSummary, PackPreview, WorkspaceImportChoice,
+    apply_import_plan, build_preview, load_recipient_snapshot, plan_import_with_modules,
+    ImportPackInput, ImportPlan, PackFileKind, PackImportSummary, PackPreview,
+    WorkspaceImportChoice,
 };
+use crate::modules::{enabled_modules, is_module_enabled, EnabledModules, ModuleId};
 use crate::pack_codec::{
     classify_file, normalize_workspace_ids, suggested_pack_filename, write_pack_to_path,
     ClassifiedFile, PackExportOptions,
@@ -124,6 +126,9 @@ pub async fn scan_pack_export(
     let conn = db.0.clone();
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
+        if !is_module_enabled(&guard, ModuleId::Automation) {
+            return Ok(Vec::new());
+        }
         scan_pack_export_from_conn(
             &guard,
             &normalized_ids,
@@ -189,7 +194,20 @@ pub async fn export_pack_to_file(
     let conn = db.0.clone();
     let saved_path = spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        write_pack_to_path(&guard, &dest, &normalized_ids, &options, password.as_deref())
+        let enabled = enabled_modules(&guard);
+        let effective_options = PackExportOptions {
+            include_scripts: options.include_scripts && enabled.automation,
+            include_env_keys: options.include_env_keys && enabled.automation,
+            include_tasks: options.include_tasks && enabled.tasks,
+            local_path_mode: options.local_path_mode,
+        };
+        write_pack_to_path(
+            &guard,
+            &dest,
+            &normalized_ids,
+            &effective_options,
+            password.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))??;
@@ -265,13 +283,15 @@ pub fn collect_import_plan_index_items(plan: &ImportPlan) -> Vec<IndexableItem> 
     items
 }
 
-/// Connection-level core behind [`import_workspace_pack`] returning both the
-/// summary and the newly imported items queued for background semantic indexing.
-pub fn import_workspace_pack_with_index_items_into_conn(
+/// Connection-level pack import core with explicit module enforcement,
+/// returning both the summary and the newly imported items queued for
+/// background semantic indexing.
+pub fn import_workspace_pack_with_modules_into_conn(
     conn: &mut rusqlite::Connection,
     text: &str,
     password: Option<&str>,
     choices: &[WorkspaceImportChoice],
+    enabled: EnabledModules,
 ) -> Result<(PackImportSummary, Vec<IndexableItem>), String> {
     let input = match classify_file(text, password)? {
         ClassifiedFile::EncryptedNeedsPassword => {
@@ -284,21 +304,46 @@ pub fn import_workspace_pack_with_index_items_into_conn(
     };
 
     let snapshot = load_recipient_snapshot(conn)?;
-    let plan = plan_import(&input, &snapshot, choices);
+    let plan = plan_import_with_modules(&input, &snapshot, choices, enabled);
     let summary = apply_import_plan(conn, &plan)?;
     let index_items = collect_import_plan_index_items(&plan);
     Ok((summary, index_items))
 }
 
-/// Connection-level core behind [`import_workspace_pack`].
+/// Connection-level core behind [`import_workspace_pack`] enforcing the
+/// recipient database's enabled modules and returning both the summary and the
+/// newly imported items queued for background semantic indexing.
+pub fn import_workspace_pack_with_index_items_into_conn(
+    conn: &mut rusqlite::Connection,
+    text: &str,
+    password: Option<&str>,
+    choices: &[WorkspaceImportChoice],
+) -> Result<(PackImportSummary, Vec<IndexableItem>), String> {
+    let enabled = enabled_modules(conn);
+    import_workspace_pack_with_modules_into_conn(conn, text, password, choices, enabled)
+}
+
+/// Legacy v0.7 connection-level import helper assuming all optional modules are
+/// enabled (pinned by E3 `commands_contract.rs` on bare in-memory databases).
+/// Production [`import_workspace_pack`] and module-aware tests call
+/// [`import_workspace_pack_with_index_items_into_conn`].
 pub fn import_workspace_pack_into_conn(
     conn: &mut rusqlite::Connection,
     text: &str,
     password: Option<&str>,
     choices: &[WorkspaceImportChoice],
 ) -> Result<PackImportSummary, String> {
-    import_workspace_pack_with_index_items_into_conn(conn, text, password, choices)
-        .map(|(summary, _)| summary)
+    import_workspace_pack_with_modules_into_conn(
+        conn,
+        text,
+        password,
+        choices,
+        EnabledModules {
+            tasks: true,
+            automation: true,
+        },
+    )
+    .map(|(summary, _)| summary)
 }
 
 /// Plans and atomically applies an additive workspace pack import, then queues

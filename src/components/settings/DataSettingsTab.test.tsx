@@ -293,4 +293,75 @@ describe("DataSettingsTab Personal Backup and Share Workspaces split", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("propagates enabled modules into ShareExportDialog and ImportPackDialog", async () => {
+    const packPayload = JSON.stringify({
+      orionExport: "workspace-pack",
+      packVersion: 1,
+      workspaces: [{ id: "pw-1", name: "Dev Kit" }],
+    });
+    const file = new File([packPayload], "dev-kit.orionpack", {
+      type: "application/json",
+    });
+    if (typeof file.text !== "function") {
+      Object.defineProperty(file, "text", {
+        value: () => Promise.resolve(packPayload),
+      });
+    }
+    previewWorkspacePack.mockResolvedValueOnce({
+      status: "ready",
+      fileKind: "workspacePack",
+      sourceOs: "windows",
+      exportedAt: "2026-12-10 12:00:00",
+      workspaces: [
+        {
+          packWorkspaceId: "pw-1",
+          name: "Dev Kit",
+          color: "#38bdf8",
+          icon: null,
+          resourceCount: 1,
+          scriptCount: 1,
+          taskCount: 0,
+          envVarCount: 1,
+          conflict: false,
+          existingWorkspaceId: null,
+          existingWorkspaceName: null,
+        },
+      ],
+      scripts: [
+        {
+          workspaceId: "pw-1",
+          workspaceName: "Dev Kit",
+          title: "Deploy",
+          scriptType: "python",
+          runnable: true,
+          scriptLabel: "Python",
+        },
+      ],
+    });
+
+    const { container } = render(
+      <DataSettingsTab
+        onError={vi.fn()}
+        onDataReplaced={vi.fn()}
+        workspaces={WORKSPACES}
+        modules={{ tasks: false, automation: false }}
+      />
+    );
+
+    // Export hides the entire Include section when both modules are OFF.
+    fireEvent.click(screen.getByRole("button", { name: "Export selected…" }));
+    expect(screen.queryByText("Include")).not.toBeInTheDocument();
+    expect(scanPackExport).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Import shows calm disabled-module notice when Automation is OFF.
+    const packInput = container.querySelectorAll('input[type="file"]')[1] as HTMLInputElement;
+    fireEvent.change(packInput, { target: { files: [file] } });
+    const notice = await screen.findByRole("status", {
+      name: /Disabled modules notice/i,
+    });
+    expect(notice).toHaveTextContent(/1 script and 1 environment variable/i);
+    expect(notice).toHaveTextContent(/Settings → Modules/i);
+  });
 });

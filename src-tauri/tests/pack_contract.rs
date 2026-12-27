@@ -1312,6 +1312,7 @@ fn pack_import_collects_and_indexes_imported_workspaces_resources_and_scripts_fo
     .unwrap();
 
     let mut recipient = db::open_in_memory().unwrap();
+    set_module_flag(&recipient, orion_lib::modules::AUTOMATION_MODULE_KEY, true);
     let choices = vec![WorkspaceImportChoice {
         pack_workspace_id: "w1".to_string(),
         include: true,
@@ -1362,4 +1363,274 @@ fn pack_import_collects_and_indexes_imported_workspaces_resources_and_scripts_fo
         .query_row("SELECT COUNT(*) FROM vec_items", [], |r| r.get(0))
         .unwrap();
     assert_eq!(vec_count, 5);
+}
+
+fn set_module_flag(conn: &Connection, key: &str, enabled: bool) {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![key, if enabled { "true" } else { "false" }],
+    )
+    .unwrap();
+}
+
+#[test]
+fn import_hard_skips_scripts_and_env_vars_when_automation_is_off() {
+    let fixture = include_str!("fixtures/v07_workspace_pack.orionpack");
+    // Fresh DB defaults to Tasks=ON, Automation=OFF.
+    let mut recipient = db::open_in_memory().unwrap();
+    orion_lib::modules::ensure_module_defaults(&recipient).unwrap();
+
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "v07-ws-guitar".to_string(),
+        include: true,
+        conflict_action: ConflictAction::Merge,
+    }];
+
+    let (summary, index_items) =
+        orion_lib::commands::import_workspace_pack_with_index_items_into_conn(
+            &mut recipient,
+            fixture,
+            None,
+            &choices,
+        )
+        .expect("import with Automation OFF must succeed");
+
+    // Workspaces, resources, and tasks import normally.
+    assert_eq!(summary.workspaces_added, 1);
+    assert_eq!(summary.resources_added, 3);
+    assert_eq!(summary.tasks_added, 2);
+    assert_eq!(summary.tasks_skipped, 0);
+
+    // Scripts and env vars are hard-skipped: zero written to SQLite, zero unrunnable notices, zero queued for indexing.
+    assert_eq!(summary.scripts_added, 0);
+    assert_eq!(summary.scripts_skipped, 2);
+    assert_eq!(summary.env_vars_added, 0);
+    assert_eq!(summary.env_vars_skipped, 1);
+    assert_eq!(summary.env_vars_needing_values, 0);
+    assert_eq!(summary.unrunnable_count, 0);
+    assert!(summary.unrunnable_scripts.is_empty());
+
+    let script_rows: i64 = recipient
+        .query_row("SELECT COUNT(*) FROM automation_scripts", [], |r| r.get(0))
+        .unwrap();
+    let env_rows: i64 = recipient
+        .query_row("SELECT COUNT(*) FROM workspace_env_vars", [], |r| r.get(0))
+        .unwrap();
+    let task_rows: i64 = recipient
+        .query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(script_rows, 0, "no scripts may be written when Automation is OFF");
+    assert_eq!(env_rows, 0, "no env vars may be written when Automation is OFF");
+    assert_eq!(task_rows, 2, "tasks must still import when Tasks is ON");
+
+    // Skipped items record clear disabled-module reasons.
+    let skipped_scripts: Vec<_> = summary
+        .skipped_items
+        .iter()
+        .filter(|item| item.kind == "script")
+        .collect();
+    let skipped_envs: Vec<_> = summary
+        .skipped_items
+        .iter()
+        .filter(|item| item.kind == "envVar")
+        .collect();
+    assert_eq!(skipped_scripts.len(), 2);
+    assert_eq!(skipped_envs.len(), 1);
+    for item in skipped_scripts.into_iter().chain(skipped_envs) {
+        assert!(
+            item.reason.contains("Automation & Developer Tools"),
+            "expected disabled-module reason, got: {:?}",
+            item
+        );
+    }
+
+    // Semantic index queue contains only workspace + resources (zero scripts).
+    assert_eq!(index_items.len(), 4);
+    assert!(index_items.iter().all(|item| item.item_type != "script"));
+}
+
+#[test]
+fn import_hard_skips_tasks_when_tasks_module_is_off() {
+    let fixture = include_str!("fixtures/v07_workspace_pack.orionpack");
+    let mut recipient = db::open_in_memory().unwrap();
+    set_module_flag(&recipient, orion_lib::modules::TASKS_MODULE_KEY, false);
+    set_module_flag(&recipient, orion_lib::modules::AUTOMATION_MODULE_KEY, true);
+
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "v07-ws-guitar".to_string(),
+        include: true,
+        conflict_action: ConflictAction::Merge,
+    }];
+
+    let (summary, _) = orion_lib::commands::import_workspace_pack_with_index_items_into_conn(
+        &mut recipient,
+        fixture,
+        None,
+        &choices,
+    )
+    .expect("import with Tasks OFF must succeed");
+
+    assert_eq!(summary.workspaces_added, 1);
+    assert_eq!(summary.resources_added, 3);
+    assert_eq!(summary.scripts_added, 2);
+    assert_eq!(summary.env_vars_added, 1);
+    assert_eq!(summary.tasks_added, 0);
+    assert_eq!(summary.tasks_skipped, 2);
+
+    let task_rows: i64 = recipient
+        .query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(task_rows, 0, "no tasks may be written when Tasks module is OFF");
+
+    let skipped_tasks: Vec<_> = summary
+        .skipped_items
+        .iter()
+        .filter(|item| item.kind == "task")
+        .collect();
+    assert_eq!(skipped_tasks.len(), 2);
+    for item in skipped_tasks {
+        assert!(
+            item.reason.contains("Tasks"),
+            "expected Tasks-off reason, got: {:?}",
+            item
+        );
+    }
+}
+
+#[test]
+fn frozen_v07_orionpack_fixture_previews_and_imports_cleanly_in_v08() {
+    let fixture = include_str!("fixtures/v07_workspace_pack.orionpack");
+    let mut recipient = db::open_in_memory().unwrap();
+    set_module_flag(&recipient, orion_lib::modules::TASKS_MODULE_KEY, true);
+    set_module_flag(&recipient, orion_lib::modules::AUTOMATION_MODULE_KEY, true);
+
+    let preview = preview_workspace_pack_from_conn(&recipient, fixture, None)
+        .expect("v0.7 fixture must preview cleanly");
+    assert_eq!(preview.status, "ready");
+    assert_eq!(preview.file_kind, Some(PackFileKind::WorkspacePack));
+    assert_eq!(preview.source_os.as_deref(), Some("macos"));
+    assert_eq!(preview.workspaces.len(), 1);
+    assert_eq!(preview.workspaces[0].name, "Learn Guitar v0.7");
+    assert_eq!(preview.workspaces[0].resource_count, 3);
+    assert_eq!(preview.workspaces[0].script_count, 2);
+    assert_eq!(preview.workspaces[0].task_count, 2);
+    assert_eq!(preview.workspaces[0].env_var_count, 1);
+    assert_eq!(preview.scripts.len(), 2);
+
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "v07-ws-guitar".to_string(),
+        include: true,
+        conflict_action: ConflictAction::Merge,
+    }];
+    let (summary, _) = orion_lib::commands::import_workspace_pack_with_index_items_into_conn(
+        &mut recipient,
+        fixture,
+        None,
+        &choices,
+    )
+    .expect("v0.7 fixture must import cleanly when all modules are ON");
+
+    assert_eq!(summary.workspaces_added, 1);
+    assert_eq!(summary.resources_added, 3);
+    assert_eq!(summary.scripts_added, 2);
+    assert_eq!(summary.tasks_added, 2);
+    assert_eq!(summary.env_vars_added, 1);
+    assert_eq!(summary.env_vars_needing_values, 1);
+}
+
+#[test]
+fn forward_compat_pack_v1_with_unknown_future_module_fields_previews_and_imports_cleanly() {
+    let future_pack = serde_json::json!({
+        "orionExport": PACK_MARKER,
+        "packVersion": PACK_VERSION,
+        "exportedAt": "2027-06-15 09:30:00",
+        "appVersion": "0.10.0",
+        "sourceOs": "macos",
+        "workspaces": [
+            {
+                "id": "future-ws-1",
+                "name": "Knowledge Base",
+                "color": "#a855f7",
+                "icon": "book",
+                "sortOrder": 0,
+                "futureWorkspaceMeta": { "graphPinned": true }
+            }
+        ],
+        "resources": [
+            {
+                "workspaceId": "future-ws-1",
+                "type": "link",
+                "title": "Docs",
+                "targetPath": "https://example.com/kb",
+                "preferredApp": "default",
+                "sortOrder": 0
+            }
+        ],
+        "automationScripts": [
+            {
+                "workspaceId": "future-ws-1",
+                "title": "Sync Vault",
+                "scriptType": "python",
+                "scriptContent": "print('sync')",
+                "sortOrder": 0
+            }
+        ],
+        "tasks": [
+            {
+                "workspaceId": "future-ws-1",
+                "title": "Review MOC",
+                "isCompleted": false
+            }
+        ],
+        "envVarKeys": [
+            {
+                "workspaceId": "future-ws-1",
+                "envKey": "OBSIDIAN_API_KEY"
+            }
+        ],
+        "obsidianVaults": [
+            { "workspaceId": "future-ws-1", "vaultName": "SecondBrain", "mocPath": "Index.md" }
+        ],
+        "constellationGraph": {
+            "layoutVersion": 1,
+            "nodes": [{ "id": "n1", "x": 120, "y": 45 }]
+        },
+        "mcpControllers": [
+            { "id": "mcp-1", "command": "npx", "args": ["-y", "mcp-server"] }
+        ]
+    })
+    .to_string();
+
+    let mut recipient = db::open_in_memory().unwrap();
+    orion_lib::modules::ensure_module_defaults(&recipient).unwrap();
+
+    let preview = preview_workspace_pack_from_conn(&recipient, &future_pack, None)
+        .expect("packVersion 1 with unknown future fields must preview cleanly");
+    assert_eq!(preview.status, "ready");
+    assert_eq!(preview.workspaces.len(), 1);
+    assert_eq!(preview.workspaces[0].name, "Knowledge Base");
+    assert_eq!(preview.workspaces[0].resource_count, 1);
+
+    let choices = vec![WorkspaceImportChoice {
+        pack_workspace_id: "future-ws-1".to_string(),
+        include: true,
+        conflict_action: ConflictAction::Merge,
+    }];
+    let (summary, _) = orion_lib::commands::import_workspace_pack_with_index_items_into_conn(
+        &mut recipient,
+        &future_pack,
+        None,
+        &choices,
+    )
+    .expect("packVersion 1 with unknown future fields must import cleanly");
+
+    assert_eq!(summary.workspaces_added, 1);
+    assert_eq!(summary.resources_added, 1);
+    assert_eq!(summary.tasks_added, 1);
+    // Automation is OFF by default on fresh DB, so scripts & env keys are hard-skipped.
+    assert_eq!(summary.scripts_added, 0);
+    assert_eq!(summary.scripts_skipped, 1);
+    assert_eq!(summary.env_vars_added, 0);
+    assert_eq!(summary.env_vars_skipped, 1);
 }

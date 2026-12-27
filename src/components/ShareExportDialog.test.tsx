@@ -39,6 +39,8 @@ const WORKSPACES: Workspace[] = [
   },
 ];
 
+const ALL_MODULES_ON = { tasks: true, automation: true } as const;
+
 beforeEach(() => {
   vi.clearAllMocks();
   scanPackExport.mockResolvedValue([]);
@@ -50,6 +52,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={WORKSPACES}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={vi.fn()}
         onError={vi.fn()}
@@ -80,6 +83,7 @@ describe("ShareExportDialog", () => {
     render(
       <ShareExportDialog
         workspaces={WORKSPACES}
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={onExported}
         onError={onError}
@@ -119,6 +123,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={WORKSPACES}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={onExported}
         onError={vi.fn()}
@@ -224,6 +229,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={WORKSPACES}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={vi.fn()}
         onError={vi.fn()}
@@ -273,6 +279,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={WORKSPACES}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={vi.fn()}
         onError={vi.fn()}
@@ -315,6 +322,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={WORKSPACES}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={onExported}
         onError={vi.fn()}
@@ -378,6 +386,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={WORKSPACES}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={onExported}
         onError={vi.fn()}
@@ -465,6 +474,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={manyWorkspaces}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={vi.fn()}
         onError={vi.fn()}
@@ -548,6 +558,7 @@ describe("ShareExportDialog", () => {
       <ShareExportDialog
         workspaces={workspaces}
         initialWorkspaceId="ws-1"
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onExported={vi.fn()}
         onError={vi.fn()}
@@ -578,5 +589,143 @@ describe("ShareExportDialog", () => {
     await waitFor(() => {
       expect(scanPackExport).toHaveBeenCalled();
     });
+  });
+
+  it("hides Scripts and Environment variable keys, forces them false, and skips secret scanning when Automation is OFF", async () => {
+    exportPackToFile.mockResolvedValueOnce("C:\\packs\\learn-guitar.orionpack");
+    const onExported = vi.fn();
+
+    render(
+      <ShareExportDialog
+        workspaces={WORKSPACES}
+        initialWorkspaceId="ws-1"
+        enabledModules={{ tasks: true, automation: false }}
+        onCancel={vi.fn()}
+        onExported={onExported}
+        onError={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByLabelText(/Scripts/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Environment variable keys/i)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("group", { name: "Include" })
+    ).toBeInTheDocument();
+    const tasksCheckbox = screen.getByLabelText(/Tasks/i);
+    expect(tasksCheckbox).not.toBeChecked();
+    expect(scanPackExport).not.toHaveBeenCalled();
+
+    fireEvent.click(tasksCheckbox);
+    fireEvent.click(screen.getByRole("button", { name: /Export pack/i }));
+
+    await waitFor(() => {
+      expect(onExported).toHaveBeenCalledWith("C:\\packs\\learn-guitar.orionpack");
+    });
+    expect(exportPackToFile).toHaveBeenCalledWith(
+      ["ws-1"],
+      {
+        includeScripts: false,
+        includeEnvKeys: false,
+        includeTasks: true,
+        localPathMode: "portable_stubs",
+      },
+      "Learn Guitar",
+      null
+    );
+    expect(scanPackExport).not.toHaveBeenCalled();
+  });
+
+  it("hides Tasks and forces includeTasks false when Tasks module is OFF", async () => {
+    exportPackToFile.mockResolvedValueOnce("C:\\packs\\learn-guitar.orionpack");
+    const onExported = vi.fn();
+
+    render(
+      <ShareExportDialog
+        workspaces={WORKSPACES}
+        initialWorkspaceId="ws-1"
+        enabledModules={{ tasks: false, automation: true }}
+        onCancel={vi.fn()}
+        onExported={onExported}
+        onError={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText(/Scripts/i)).toBeChecked();
+    expect(screen.getByLabelText(/Environment variable keys/i)).toBeChecked();
+    expect(screen.queryByLabelText(/Tasks/i)).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(scanPackExport).toHaveBeenCalledWith(["ws-1"], true);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Export pack/i }));
+
+    await waitFor(() => {
+      expect(onExported).toHaveBeenCalledWith("C:\\packs\\learn-guitar.orionpack");
+    });
+    expect(exportPackToFile).toHaveBeenCalledWith(
+      ["ws-1"],
+      {
+        includeScripts: true,
+        includeEnvKeys: true,
+        includeTasks: false,
+        localPathMode: "portable_stubs",
+      },
+      "Learn Guitar",
+      null
+    );
+  });
+
+  it("omits the Include section entirely and forces all optional flags false when both modules are OFF", async () => {
+    exportPackToFile.mockResolvedValueOnce("C:\\packs\\learn-guitar.orionpack");
+    const onExported = vi.fn();
+
+    render(
+      <ShareExportDialog
+        workspaces={WORKSPACES}
+        initialWorkspaceId="ws-1"
+        enabledModules={{ tasks: false, automation: false }}
+        onCancel={vi.fn()}
+        onExported={onExported}
+        onError={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole("group", { name: "Include" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Include")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Scripts/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Environment variable keys/i)
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Tasks/i)).not.toBeInTheDocument();
+    expect(scanPackExport).not.toHaveBeenCalled();
+
+    // Core sections stay present.
+    expect(
+      screen.getByRole("region", { name: /Workspaces/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("radiogroup", { name: /Local folders & files/i })
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Encrypt with password/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Export pack/i }));
+
+    await waitFor(() => {
+      expect(onExported).toHaveBeenCalledWith("C:\\packs\\learn-guitar.orionpack");
+    });
+    expect(exportPackToFile).toHaveBeenCalledWith(
+      ["ws-1"],
+      {
+        includeScripts: false,
+        includeEnvKeys: false,
+        includeTasks: false,
+        localPathMode: "portable_stubs",
+      },
+      "Learn Guitar",
+      null
+    );
   });
 });

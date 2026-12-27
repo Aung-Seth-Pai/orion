@@ -27,11 +27,13 @@ import type {
   SecretMatch,
 } from "../api/packs";
 import type { Workspace } from "../types";
+import { DEFAULT_MODULE_STATE, type ModuleState } from "../utils/modules";
 import { PasswordEntryFields } from "./ExportPasswordDialog";
 
 export interface ShareExportDialogProps {
   workspaces: Workspace[];
   initialWorkspaceId?: string | null;
+  enabledModules?: ModuleState;
   onCancel: () => void;
   onExported: (filePath: string) => void;
   onError: (message: string | null) => void;
@@ -128,10 +130,15 @@ function TokenCheckbox({
 export default function ShareExportDialog({
   workspaces,
   initialWorkspaceId = null,
+  enabledModules = DEFAULT_MODULE_STATE,
   onCancel,
   onExported,
   onError,
 }: ShareExportDialogProps) {
+  const automationEnabled = enabledModules.automation;
+  const tasksEnabled = enabledModules.tasks;
+  const hasAnyIncludeOption = automationEnabled || tasksEnabled;
+
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     initialWorkspaceId && workspaces.some((w) => w.id === initialWorkspaceId)
       ? [initialWorkspaceId]
@@ -183,12 +190,16 @@ export default function ShareExportDialog({
     !encryptWithPassword ||
     (password.length > 0 && password === confirmPassword);
 
+  const effectiveIncludeScripts = automationEnabled && includeScripts;
+  const effectiveIncludeEnvKeys = automationEnabled && includeEnvKeys;
+  const effectiveIncludeTasks = tasksEnabled && includeTasks;
+
   const activeLocalPathChoice =
     LOCAL_PATH_CHOICES.find((choice) => choice.value === localPathMode) ??
     LOCAL_PATH_CHOICES[0];
 
   useEffect(() => {
-    if (!includeScripts || orderedSelected.length === 0) {
+    if (!effectiveIncludeScripts || orderedSelected.length === 0) {
       setWarnings([]);
       return;
     }
@@ -206,7 +217,7 @@ export default function ShareExportDialog({
     return () => {
       cancelled = true;
     };
-  }, [includeScripts, orderedSelected]);
+  }, [effectiveIncludeScripts, orderedSelected]);
 
   function toggleWorkspace(id: string) {
     setSelectedIds((prev) =>
@@ -237,9 +248,9 @@ export default function ShareExportDialog({
     setExporting(true);
 
     const options: PackExportOptions = {
-      includeScripts,
-      includeEnvKeys,
-      includeTasks,
+      includeScripts: effectiveIncludeScripts,
+      includeEnvKeys: effectiveIncludeEnvKeys,
+      includeTasks: effectiveIncludeTasks,
       localPathMode,
     };
 
@@ -375,143 +386,159 @@ export default function ShareExportDialog({
             )}
           </section>
 
-          {/* Right column: Include, Local folders & files, Security */}
+          {/* Right column: Include (when any optional module is ON), Local folders & files, Security */}
           <section
             aria-label="Export options"
             className="min-h-0 space-y-3.5 overflow-y-auto p-4"
           >
             {/* Include */}
-            <fieldset>
-              <legend className="sr-only">Include</legend>
-              <div
-                aria-hidden
-                className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink-strong"
-              >
-                <Package size={13} className="shrink-0 text-accent-ink" />
-                <span>Include</span>
-              </div>
-
-              <div className="space-y-2.5">
-                <div>
-                  <label className="flex cursor-default items-start gap-2.5 text-xs text-ink-strong">
-                    <TokenCheckbox
-                      checked={includeScripts}
-                      onChange={setIncludeScripts}
-                      className="mt-0.5"
-                    />
-                    <Terminal
-                      size={13}
-                      aria-hidden
-                      className="mt-0.5 shrink-0 text-ink-muted"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="font-medium">Scripts</span>
-                      <span className="block text-[11px] text-ink-faint">
-                        Workspace automation scripts only — global scripts are
-                        never included.
-                      </span>
-                    </span>
-                  </label>
-
-                  {/* Inline non-blocking secret-scan warnings nested directly under Scripts */}
-                  {includeScripts && warnings.length > 0 && (
-                    <div
-                      role="status"
-                      aria-label="Script secret warnings"
-                      className="mt-2 ml-6 rounded-md border border-caution/40 bg-caution/10 p-2.5 text-xs"
-                    >
-                      <div className="flex items-start gap-2">
-                        <AlertTriangle
-                          size={14}
-                          aria-hidden
-                          className="mt-0.5 shrink-0 text-caution-ink"
-                        />
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <p className="font-medium text-caution-ink">
-                            Possible personal paths or secrets in scripts
-                          </p>
-                          <p className="text-[11px] leading-relaxed text-ink-muted">
-                            Scripts are still exported verbatim as written.
-                            Review these before sharing:
-                          </p>
-                          <ul className="space-y-1 text-[11px] text-ink">
-                            {warnings.map((w) => {
-                              const wsName = workspaceNameById.get(
-                                w.workspaceId
-                              );
-                              const detail = w.matches
-                                .map(formatSecretMatch)
-                                .join(", ");
-                              return (
-                                <li key={w.scriptId} className="leading-snug">
-                                  <span className="font-medium text-ink-strong">
-                                    {w.scriptTitle}
-                                  </span>
-                                  {orderedSelected.length > 1 && wsName && (
-                                    <span className="text-ink-faint">
-                                      {" "}
-                                      ({wsName})
-                                    </span>
-                                  )}
-                                  <span className="text-ink-muted">
-                                    {" "}
-                                    — contains {detail}
-                                  </span>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </div>
-                      </div>
-                    </div>
-                  )}
+            {hasAnyIncludeOption && (
+              <fieldset>
+                <legend className="sr-only">Include</legend>
+                <div
+                  aria-hidden
+                  className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink-strong"
+                >
+                  <Package size={13} className="shrink-0 text-accent-ink" />
+                  <span>Include</span>
                 </div>
 
-                <label className="flex cursor-default items-start gap-2.5 text-xs text-ink-strong">
-                  <TokenCheckbox
-                    checked={includeEnvKeys}
-                    onChange={setIncludeEnvKeys}
-                    className="mt-0.5"
-                  />
-                  <KeyRound
-                    size={13}
-                    aria-hidden
-                    className="mt-0.5 shrink-0 text-ink-muted"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="font-medium">
-                      Environment variable keys
-                    </span>
-                    <span className="block text-[11px] text-ink-faint">
-                      Variable names only — secret values are never exported.
-                    </span>
-                  </span>
-                </label>
+                <div className="space-y-2.5">
+                  {automationEnabled && (
+                    <div>
+                      <label className="flex cursor-default items-start gap-2.5 text-xs text-ink-strong">
+                        <TokenCheckbox
+                          checked={includeScripts}
+                          onChange={setIncludeScripts}
+                          className="mt-0.5"
+                        />
+                        <Terminal
+                          size={13}
+                          aria-hidden
+                          className="mt-0.5 shrink-0 text-ink-muted"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-medium">Scripts</span>
+                          <span className="block text-[11px] text-ink-faint">
+                            Workspace automation scripts only — global scripts
+                            are never included.
+                          </span>
+                        </span>
+                      </label>
 
-                <label className="flex cursor-default items-start gap-2.5 text-xs text-ink-strong">
-                  <TokenCheckbox
-                    checked={includeTasks}
-                    onChange={setIncludeTasks}
-                    className="mt-0.5"
-                  />
-                  <CheckSquare
-                    size={13}
-                    aria-hidden
-                    className="mt-0.5 shrink-0 text-ink-muted"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="font-medium">Tasks</span>
-                    <span className="block text-[11px] text-ink-faint">
-                      Exported unchecked so the recipient starts with a fresh
-                      checklist.
-                    </span>
-                  </span>
-                </label>
-              </div>
-            </fieldset>
+                      {/* Inline non-blocking secret-scan warnings nested directly under Scripts */}
+                      {includeScripts && warnings.length > 0 && (
+                        <div
+                          role="status"
+                          aria-label="Script secret warnings"
+                          className="mt-2 ml-6 rounded-md border border-caution/40 bg-caution/10 p-2.5 text-xs"
+                        >
+                          <div className="flex items-start gap-2">
+                            <AlertTriangle
+                              size={14}
+                              aria-hidden
+                              className="mt-0.5 shrink-0 text-caution-ink"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <p className="font-medium text-caution-ink">
+                                Possible personal paths or secrets in scripts
+                              </p>
+                              <p className="text-[11px] leading-relaxed text-ink-muted">
+                                Scripts are still exported verbatim as written.
+                                Review these before sharing:
+                              </p>
+                              <ul className="space-y-1 text-[11px] text-ink">
+                                {warnings.map((w) => {
+                                  const wsName = workspaceNameById.get(
+                                    w.workspaceId
+                                  );
+                                  const detail = w.matches
+                                    .map(formatSecretMatch)
+                                    .join(", ");
+                                  return (
+                                    <li
+                                      key={w.scriptId}
+                                      className="leading-snug"
+                                    >
+                                      <span className="font-medium text-ink-strong">
+                                        {w.scriptTitle}
+                                      </span>
+                                      {orderedSelected.length > 1 && wsName && (
+                                        <span className="text-ink-faint">
+                                          {" "}
+                                          ({wsName})
+                                        </span>
+                                      )}
+                                      <span className="text-ink-muted">
+                                        {" "}
+                                        — contains {detail}
+                                      </span>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {automationEnabled && (
+                    <label className="flex cursor-default items-start gap-2.5 text-xs text-ink-strong">
+                      <TokenCheckbox
+                        checked={includeEnvKeys}
+                        onChange={setIncludeEnvKeys}
+                        className="mt-0.5"
+                      />
+                      <KeyRound
+                        size={13}
+                        aria-hidden
+                        className="mt-0.5 shrink-0 text-ink-muted"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium">
+                          Environment variable keys
+                        </span>
+                        <span className="block text-[11px] text-ink-faint">
+                          Variable names only — secret values are never
+                          exported.
+                        </span>
+                      </span>
+                    </label>
+                  )}
+
+                  {tasksEnabled && (
+                    <label className="flex cursor-default items-start gap-2.5 text-xs text-ink-strong">
+                      <TokenCheckbox
+                        checked={includeTasks}
+                        onChange={setIncludeTasks}
+                        className="mt-0.5"
+                      />
+                      <CheckSquare
+                        size={13}
+                        aria-hidden
+                        className="mt-0.5 shrink-0 text-ink-muted"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium">Tasks</span>
+                        <span className="block text-[11px] text-ink-faint">
+                          Exported unchecked so the recipient starts with a
+                          fresh checklist.
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </div>
+              </fieldset>
+            )}
 
             {/* Local folders & files */}
-            <div className="border-t border-rule/60 pt-3.5">
+            <div
+              className={
+                hasAnyIncludeOption ? "border-t border-rule/60 pt-3.5" : ""
+              }
+            >
               <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-ink-strong">
                 <FolderOpen
                   size={13}

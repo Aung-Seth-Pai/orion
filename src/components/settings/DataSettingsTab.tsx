@@ -21,6 +21,7 @@ import type { ImportSummary } from "../../api/settings";
 import { previewWorkspacePack } from "../../api/packs";
 import type { PackImportSummary, PackPreview } from "../../api/packs";
 import type { Workspace } from "../../types";
+import { DEFAULT_MODULE_STATE, type ModuleState } from "../../utils/modules";
 import { platform } from "../../utils/platform";
 import ExportPasswordDialog from "../ExportPasswordDialog";
 import ImportPackDialog from "../ImportPackDialog";
@@ -53,6 +54,7 @@ interface DataSettingsTabProps {
   onDataReplaced: () => void;
   onPackImported?: (firstWorkspaceId: string | null) => void;
   workspaces?: Workspace[];
+  modules?: ModuleState;
 }
 
 export default function DataSettingsTab({
@@ -60,6 +62,7 @@ export default function DataSettingsTab({
   onDataReplaced,
   onPackImported,
   workspaces = [],
+  modules = DEFAULT_MODULE_STATE,
 }: DataSettingsTabProps) {
   const [exporting, setExporting] = useState(false);
   const [askingExportPassword, setAskingExportPassword] = useState(false);
@@ -381,6 +384,7 @@ export default function DataSettingsTab({
       {sharingPack && (
         <ShareExportDialog
           workspaces={workspaces}
+          enabledModules={modules}
           onCancel={() => setSharingPack(false)}
           onError={onError}
           onExported={(filePath) => {
@@ -395,6 +399,7 @@ export default function DataSettingsTab({
           fileName={pendingPack.fileName}
           fileText={pendingPack.fileText}
           preview={pendingPack.preview}
+          enabledModules={modules}
           onCancel={() => setPendingPack(null)}
           onCompleted={handlePackImportCompleted}
           onError={onError}

@@ -1,0 +1,76 @@
+{
+  "orionExport": "workspace-pack",
+  "packVersion": 1,
+  "exportedAt": "2026-12-10 12:00:00",
+  "appVersion": "0.7.0",
+  "sourceOs": "macos",
+  "workspaces": [
+    {
+      "id": "v07-ws-guitar",
+      "name": "Learn Guitar v0.7",
+      "color": "#38bdf8",
+      "icon": "music",
+      "sortOrder": 0
+    }
+  ],
+  "resources": [
+    {
+      "workspaceId": "v07-ws-guitar",
+      "type": "link",
+      "title": "Chord Library",
+      "targetPath": "https://guitar.example/chords",
+      "preferredApp": "default",
+      "sortOrder": 0
+    },
+    {
+      "workspaceId": "v07-ws-guitar",
+      "type": "folder",
+      "title": "Tabs Folder",
+      "targetPath": "GuitarTabs",
+      "preferredApp": "default",
+      "sortOrder": 1
+    },
+    {
+      "workspaceId": "v07-ws-guitar",
+      "type": "link",
+      "title": "Scales Sheet",
+      "targetPath": "file:scales.pdf",
+      "preferredApp": "default",
+      "sortOrder": 2
+    }
+  ],
+  "automationScripts": [
+    {
+      "workspaceId": "v07-ws-guitar",
+      "title": "Metronome",
+      "scriptType": "python",
+      "scriptContent": "print('tick')",
+      "sortOrder": 0
+    },
+    {
+      "workspaceId": "v07-ws-guitar",
+      "title": "Mac Audio Check",
+      "scriptType": "zsh",
+      "scriptContent": "echo audio-ok",
+      "sortOrder": 1
+    }
+  ],
+  "tasks": [
+    {
+      "workspaceId": "v07-ws-guitar",
+      "title": "Practice barre chords",
+      "isCompleted": false
+    },
+    {
+      "workspaceId": "v07-ws-guitar",
+      "title": "Record 120 BPM take",
+      "isCompleted": false
+    }
+  ],
+  "envVarKeys": [
+    {
+      "workspaceId": "v07-ws-guitar",
+      "envKey": "SPOTIFY_TOKEN"
+    }
+  ]
+}

@@ -74,6 +74,7 @@ export default function SettingsView({
               onDataReplaced={onDataReplaced}
               onPackImported={onPackImported}
               workspaces={workspaces}
+              modules={modules}
             />
           )}
         </div>

@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  Info,
   Loader2,
   Lock,
   Upload,
@@ -20,11 +21,13 @@ import type {
   PackPreviewWorkspace,
   WorkspaceImportChoice,
 } from "../api/packs";
+import { DEFAULT_MODULE_STATE, type ModuleState } from "../utils/modules";
 
 export interface ImportPackDialogProps {
   fileName: string;
   fileText: string;
   preview: PackPreview;
+  enabledModules?: ModuleState;
   onCancel: () => void;
   onCompleted: (summary: PackImportSummary) => void;
   onError: (message: string | null) => void;
@@ -70,10 +73,27 @@ function formatWorkspaceCounts(ws: PackPreviewWorkspace): string {
   return parts.length > 0 ? parts.join(" · ") : "Empty workspace";
 }
 
+function formatAutomationSkippedPhrase(
+  scripts: number,
+  envVars: number
+): string {
+  const parts: string[] = [];
+  if (scripts > 0) {
+    parts.push(`${scripts} ${scripts === 1 ? "script" : "scripts"}`);
+  }
+  if (envVars > 0) {
+    parts.push(
+      `${envVars} ${envVars === 1 ? "environment variable" : "environment variables"}`
+    );
+  }
+  return parts.join(" and ");
+}
+
 export default function ImportPackDialog({
   fileName,
   fileText,
   preview,
+  enabledModules = DEFAULT_MODULE_STATE,
   onCancel,
   onCompleted,
   onError,
@@ -101,9 +121,45 @@ export default function ImportPackDialog({
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedCount = selectedIds.length;
+  const selectedWorkspaces = useMemo(
+    () =>
+      currentPreview.workspaces.filter((ws) =>
+        selectedSet.has(ws.packWorkspaceId)
+      ),
+    [currentPreview.workspaces, selectedSet]
+  );
   const conflictingWorkspaces = useMemo(
     () => currentPreview.workspaces.filter((ws) => ws.conflict),
     [currentPreview.workspaces]
+  );
+
+  const skippedAutomation = useMemo(() => {
+    if (enabledModules.automation) return { scripts: 0, envVars: 0 };
+    let scripts = 0;
+    let envVars = 0;
+    for (const ws of selectedWorkspaces) {
+      scripts += ws.scriptCount;
+      envVars += ws.envVarCount;
+    }
+    return { scripts, envVars };
+  }, [enabledModules.automation, selectedWorkspaces]);
+
+  const skippedTasks = useMemo(() => {
+    if (enabledModules.tasks) return 0;
+    return selectedWorkspaces.reduce((sum, ws) => sum + ws.taskCount, 0);
+  }, [enabledModules.tasks, selectedWorkspaces]);
+
+  const hasSkippedAutomation =
+    skippedAutomation.scripts > 0 || skippedAutomation.envVars > 0;
+  const hasSkippedTasks = skippedTasks > 0;
+  const hasDisabledModuleNotice = hasSkippedAutomation || hasSkippedTasks;
+
+  const hasDisabledModuleSkippedInSummary = useMemo(
+    () =>
+      summary?.skippedItems.some((item) =>
+        item.reason.toLowerCase().includes("module is off")
+      ) ?? false,
+    [summary]
   );
 
   const allConflictsValue = useMemo<"" | ConflictAction>(() => {
@@ -306,6 +362,24 @@ export default function ImportPackDialog({
                 </div>
               )}
 
+              {hasDisabledModuleSkippedInSummary && (
+                <div className="flex items-start gap-2 rounded-lg border border-rule bg-raised/50 px-3 py-2 text-xs text-ink-muted">
+                  <Info
+                    size={14}
+                    aria-hidden
+                    className="mt-0.5 shrink-0 text-accent-ink"
+                  />
+                  <span>
+                    Items belonging to disabled modules were skipped and not
+                    imported. Enable the module in{" "}
+                    <span className="font-medium text-ink">
+                      Settings → Modules
+                    </span>{" "}
+                    and re-import to add them later.
+                  </span>
+                </div>
+              )}
+
               {summary.skippedItems.length > 0 && (
                 <div className="rounded-lg border border-rule bg-raised/30 p-3 text-xs">
                   <p className="font-medium text-ink">
@@ -503,7 +577,58 @@ export default function ImportPackDialog({
                 )}
               </div>
 
-              {currentPreview.scripts.length > 0 && (
+              {hasDisabledModuleNotice && (
+                <div
+                  role="status"
+                  aria-label="Disabled modules notice"
+                  className="rounded-lg border border-rule bg-raised/50 p-3 text-xs text-ink"
+                >
+                  <div className="flex items-start gap-2">
+                    <Info
+                      size={14}
+                      aria-hidden
+                      className="mt-0.5 shrink-0 text-accent-ink"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      {hasSkippedAutomation && (
+                        <p className="leading-relaxed text-ink-muted">
+                          <span className="font-medium text-ink">
+                            {formatAutomationSkippedPhrase(
+                              skippedAutomation.scripts,
+                              skippedAutomation.envVars
+                            )}
+                          </span>{" "}
+                          will be skipped because{" "}
+                          <span className="font-medium text-ink">
+                            Automation &amp; Developer Tools
+                          </span>{" "}
+                          is off.
+                        </p>
+                      )}
+                      {hasSkippedTasks && (
+                        <p className="leading-relaxed text-ink-muted">
+                          <span className="font-medium text-ink">
+                            {skippedTasks}{" "}
+                            {skippedTasks === 1 ? "task" : "tasks"}
+                          </span>{" "}
+                          will be skipped because{" "}
+                          <span className="font-medium text-ink">Tasks</span> is
+                          off.
+                        </p>
+                      )}
+                      <p className="text-[11px] leading-relaxed text-ink-faint">
+                        To include them, enable the module in{" "}
+                        <span className="font-medium text-ink-muted">
+                          Settings → Modules
+                        </span>{" "}
+                        and re-import this pack.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {enabledModules.automation && currentPreview.scripts.length > 0 && (
                 <div className="rounded-lg border border-caution/40 bg-caution/10 p-3">
                   <div className="flex items-start gap-2">
                     <AlertTriangle
