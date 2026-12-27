@@ -210,7 +210,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 ### db: SQLite database setup, versioned migrations, and vector extension
 
-**Files:** `src-tauri/src/db.rs`
+**Files:** `src-tauri/src/db.rs`, `src-tauri/src/modules.rs`
 
 **Contract**
 - registers the static `sqlite-vec` auto-extension before `Connection::open`, enables WAL mode, foreign keys ON, and 5s busy timeout, and exposes working 384-dim `vec_items` KNN (`src-tauri/tests/db_contract.rs::fresh_database_reaches_schema_version_3_with_sqlite_vec_active`, `src-tauri/tests/db_contract.rs::on_disk_database_sets_wal_fk_busy_timeout_and_survives_reopen`)
@@ -312,7 +312,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 ### settings-and-overlays: modular Settings tabs, backup dialogs, Spotlight, and TimerAlert
 
-**Files:** `src/components/SettingsView.tsx`, `src/components/settings/SettingsControls.tsx`, `src/components/settings/GeneralSettingsTab.tsx`, `src/components/settings/AiSearchSettingsTab.tsx`, `src/components/settings/DataSettingsTab.tsx`, `src/components/ExportPasswordDialog.tsx`, `src/components/ShareExportDialog.tsx`, `src/components/ImportPackDialog.tsx`, `src/components/ShortcutInput.tsx`, `src/components/ThemePicker.tsx`, `src/components/Spotlight.tsx`, `src/components/TimerAlert.tsx`
+**Files:** `src/components/SettingsView.tsx`, `src/components/settings/SettingsControls.tsx`, `src/components/settings/GeneralSettingsTab.tsx`, `src/components/settings/ModulesSettingsTab.tsx`, `src/components/settings/AiSearchSettingsTab.tsx`, `src/components/settings/DataSettingsTab.tsx`, `src/components/ExportPasswordDialog.tsx`, `src/components/ShareExportDialog.tsx`, `src/components/ImportPackDialog.tsx`, `src/components/ShortcutInput.tsx`, `src/components/ThemePicker.tsx`, `src/components/Spotlight.tsx`, `src/components/TimerAlert.tsx`
 
 **Contract**
 - `SettingsView` shell switches cleanly across self-contained `GeneralSettingsTab`, `AiSearchSettingsTab`, and `DataSettingsTab` (`src/components/__tests__/SettingsView.characterization.test.tsx::switches cleanly across General, AI Search, and Data tabs`)
@@ -333,7 +333,7 @@ Frontend code never writes to the filesystem directly (wildcard `plugin-fs` writ
 
 ### frontend-utils: pure helpers for platform info, paths, reorder, themes, and constellations
 
-**Files:** `src/utils/platform.ts`, `src/utils/paths.ts`, `src/utils/reorder.ts`, `src/utils/theme.ts`, `src/utils/constellation.ts`, `design/mark.js`
+**Files:** `src/utils/platform.ts`, `src/utils/paths.ts`, `src/utils/reorder.ts`, `src/utils/theme.ts`, `src/utils/constellation.ts`, `src/utils/modules.ts`, `design/mark.js`
 
 **Contract**
 - `platform` adopts backend `PlatformInfo`, keeps fallback on error/malformed payloads, computes script runnability/labels, and formats shortcuts per OS (`src/utils/platform.test.ts::adopts what the backend reports`, `src/utils/platform.test.ts::follows the platform, not the stored type list`, `src/utils/platform.test.ts::uses glyphs with no separator on a Mac`)
