@@ -8,7 +8,11 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { emit } from "@tauri-apps/api/event";
 import { getSettings, updateSetting } from "../api/settings";
+
+/** Cross-window Tauri event broadcast whenever optional module states change. */
+export const MODULES_CHANGED_EVENT = "orion-modules-changed";
 
 export type ModuleId = "tasks" | "automation";
 
@@ -102,6 +106,47 @@ export function resolveModuleState(
   return resolved;
 }
 
+/**
+ * Derives Spotlight's search input placeholder from always-on Core surfaces
+ * plus any enabled optional modules that declare a Spotlight noun.
+ */
+export function buildSpotlightPlaceholder(state: ModuleState): string {
+  const nouns = ["workspaces", "links", "folders"];
+  for (const mod of MODULES) {
+    if (state[mod.id] && mod.spotlightPlaceholderNoun) {
+      nouns.push(mod.spotlightPlaceholderNoun);
+    }
+  }
+  return `Search ${nouns.join(", ")}…`;
+}
+
+/**
+ * Derives Spotlight's filter tip line from always-on Core scopes plus any
+ * enabled optional modules that declare Spotlight scope prefixes.
+ */
+export function buildSpotlightFilterTip(state: ModuleState): string {
+  const scopes = ["/ws", "/link", "/folder"];
+  for (const mod of MODULES) {
+    if (state[mod.id]) {
+      scopes.push(...mod.spotlightScopes);
+    }
+  }
+  return `Tip: Filter results using ${scopes.join(", ")}, or /ai`;
+}
+
+/**
+ * Broadcasts the latest optional module states across Tauri windows so
+ * Spotlight updates live without restarting Orion. Best-effort: Spotlight also
+ * refreshes from `getSettings` on window focus as a fallback.
+ */
+export async function emitModulesChanged(state: ModuleState): Promise<void> {
+  try {
+    await emit(MODULES_CHANGED_EVENT, state);
+  } catch {
+    // Best-effort cross-window sync; ignore when running outside Tauri or in tests.
+  }
+}
+
 export interface UseModulesOptions {
   /** Called with null on each write attempt and an error message on failure. */
   onError?: (message: string | null) => void;
@@ -109,11 +154,19 @@ export interface UseModulesOptions {
   hydrateOnMount?: boolean;
 }
 
+export interface HydrateModulesOptions {
+  /** Broadcast resolved module state across windows (e.g. after a Personal Backup restore). */
+  broadcast?: boolean;
+}
+
 export interface UseModulesResult {
   modules: ModuleState;
   loaded: boolean;
   setModuleEnabled: (id: ModuleId, enabled: boolean) => Promise<boolean>;
-  hydrateFromSettings: (settings: Record<string, string>) => void;
+  hydrateFromSettings: (
+    settings: Record<string, string>,
+    options?: HydrateModulesOptions
+  ) => void;
   reload: () => Promise<void>;
 }
 
@@ -132,11 +185,17 @@ export function useModules(options: UseModulesOptions = {}): UseModulesResult {
   onErrorRef.current = onError;
 
   const hydrateFromSettings = useCallback(
-    (settings: Record<string, string>) => {
+    (
+      settings: Record<string, string>,
+      hydrateOptions?: HydrateModulesOptions
+    ) => {
       const next = resolveModuleState(settings);
       modulesRef.current = next;
       setModules(next);
       setLoaded(true);
+      if (hydrateOptions?.broadcast) {
+        void emitModulesChanged(next);
+      }
     },
     []
   );
@@ -179,8 +238,7 @@ export function useModules(options: UseModulesOptions = {}): UseModulesResult {
 
       try {
         await updateSetting(moduleSettingKey(id), enabled ? "true" : "false");
-        // COMPROMISE(038): Cross-window sync event for Spotlight is deferred
-        // to issues/042-module-aware-spotlight-search-and-cross-window-sync.md.
+        void emitModulesChanged(nextState);
         return true;
       } catch (e) {
         const rolledBack: ModuleState = {

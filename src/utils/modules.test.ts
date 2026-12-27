@@ -1,9 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getSettings, updateSetting } = vi.hoisted(() => ({
+const { getSettings, updateSetting, emit } = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSetting: vi.fn(),
+  emit: vi.fn(),
 }));
 
 vi.mock("../api/settings", () => ({
@@ -11,9 +12,16 @@ vi.mock("../api/settings", () => ({
   updateSetting,
 }));
 
+vi.mock("@tauri-apps/api/event", () => ({
+  emit,
+}));
+
 import {
   DEFAULT_MODULE_STATE,
   MODULES,
+  MODULES_CHANGED_EVENT,
+  buildSpotlightFilterTip,
+  buildSpotlightPlaceholder,
   getModuleDescriptor,
   moduleSettingKey,
   resolveModuleState,
@@ -24,6 +32,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   getSettings.mockResolvedValue({});
   updateSetting.mockResolvedValue(undefined);
+  emit.mockResolvedValue(undefined);
 });
 
 describe("frontend module registry", () => {
@@ -106,6 +115,10 @@ describe("useModules hook", () => {
       "module.automation.enabled",
       "true"
     );
+    expect(emit).toHaveBeenCalledWith(MODULES_CHANGED_EVENT, {
+      tasks: true,
+      automation: true,
+    });
     expect(onError).toHaveBeenCalledWith(null);
   });
 
@@ -130,10 +143,11 @@ describe("useModules hook", () => {
 
     expect(ok).toBe(false);
     expect(result.current.modules).toEqual({ tasks: true, automation: false });
+    expect(emit).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith("Error: sqlite busy");
   });
 
-  it("supports external hydration without issuing a duplicate getSettings call", () => {
+  it("supports external hydration without issuing a duplicate getSettings call and optional cross-window broadcast", () => {
     const { result } = renderHook(() =>
       useModules({ hydrateOnMount: false })
     );
@@ -150,5 +164,44 @@ describe("useModules hook", () => {
 
     expect(result.current.loaded).toBe(true);
     expect(result.current.modules).toEqual({ tasks: false, automation: true });
+    expect(emit).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.hydrateFromSettings(
+        {
+          "module.tasks.enabled": "true",
+          "module.automation.enabled": "true",
+        },
+        { broadcast: true }
+      );
+    });
+    expect(emit).toHaveBeenCalledWith(MODULES_CHANGED_EVENT, {
+      tasks: true,
+      automation: true,
+    });
+  });
+});
+
+describe("Spotlight registry helpers", () => {
+  it("derives Spotlight placeholder and filter tip dynamically from enabled modules", () => {
+    expect(buildSpotlightPlaceholder({ tasks: true, automation: false })).toBe(
+      "Search workspaces, links, folders…"
+    );
+    expect(buildSpotlightPlaceholder({ tasks: false, automation: false })).toBe(
+      "Search workspaces, links, folders…"
+    );
+    expect(buildSpotlightPlaceholder({ tasks: true, automation: true })).toBe(
+      "Search workspaces, links, folders, scripts…"
+    );
+
+    expect(buildSpotlightFilterTip({ tasks: true, automation: false })).toBe(
+      "Tip: Filter results using /ws, /link, /folder, or /ai"
+    );
+    expect(buildSpotlightFilterTip({ tasks: false, automation: false })).toBe(
+      "Tip: Filter results using /ws, /link, /folder, or /ai"
+    );
+    expect(buildSpotlightFilterTip({ tasks: true, automation: true })).toBe(
+      "Tip: Filter results using /ws, /link, /folder, /script, or /ai"
+    );
   });
 });

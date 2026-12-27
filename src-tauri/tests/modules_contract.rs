@@ -6,7 +6,10 @@
 use std::path::PathBuf;
 
 use orion_lib::ai::{embedding_to_blob, EMBEDDING_DIM};
-use orion_lib::commands::{export_all_data_from_conn, import_data_into_conn};
+use orion_lib::commands::{
+    export_all_data_from_conn, import_data_into_conn, search_keyword_for_modules_in_conn,
+    search_semantic_in_conn,
+};
 use orion_lib::crypto;
 use orion_lib::db::{self, SCHEMA_VERSION};
 use orion_lib::modules::{
@@ -946,4 +949,188 @@ fn failed_backup_restore_leaves_existing_module_settings_untouched() {
         read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
         Some("true")
     );
+}
+
+fn seed_searchable_workspace_and_scripts(conn: &Connection) {
+    conn.execute(
+        "INSERT INTO workspaces (id, name) VALUES ('w1', 'Deploy Hub')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path)
+         VALUES ('r1', 'w1', 'link', 'Deploy Docs', 'https://example.com/deploy')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO automation_scripts (id, workspace_id, title, script_type, script_content)
+         VALUES
+             ('s1', 'w1', 'Deploy Release', 'python', 'print(1)'),
+             ('s2', NULL, 'Deploy Global', 'node', 'console.log(1)')",
+        [],
+    )
+    .unwrap();
+}
+
+fn set_module_setting(conn: &Connection, key: &str, value: &str) {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .unwrap();
+}
+
+#[test]
+fn search_keyword_omits_scripts_when_automation_is_off_and_restores_when_on() {
+    let conn = db::open_in_memory().unwrap();
+    seed_searchable_workspace_and_scripts(&conn);
+    set_module_setting(&conn, AUTOMATION_MODULE_KEY, "false");
+
+    let off_hits = search_keyword_for_modules_in_conn(&conn, "Deploy").unwrap();
+    assert_eq!(
+        off_hits
+            .iter()
+            .map(|r| (r.item_type.as_str(), r.title.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("link", "Deploy Docs"), ("workspace", "Deploy Hub")]
+    );
+    assert!(
+        off_hits.iter().all(|r| r.item_type != "script"),
+        "scripts must never appear in unscoped keyword search when Automation is OFF"
+    );
+
+    // Turning Automation ON immediately restores both workspace and global scripts.
+    set_module_setting(&conn, AUTOMATION_MODULE_KEY, "true");
+    let on_hits = search_keyword_for_modules_in_conn(&conn, "Deploy").unwrap();
+    assert_eq!(
+        on_hits
+            .iter()
+            .map(|r| (r.item_type.as_str(), r.title.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("link", "Deploy Docs"),
+            ("script", "Deploy Global"),
+            ("workspace", "Deploy Hub"),
+            ("script", "Deploy Release"),
+        ]
+    );
+}
+
+#[test]
+fn search_script_scope_returns_inert_notice_when_automation_is_off_and_results_when_on() {
+    let conn = db::open_in_memory().unwrap();
+    seed_searchable_workspace_and_scripts(&conn);
+    set_module_setting(&conn, AUTOMATION_MODULE_KEY, "false");
+
+    // Both bare `/script` and `/script <query>` (any casing) return a single inert notice.
+    for query in ["/script", "/script deploy", "/SCRIPT release"] {
+        let hits = search_keyword_for_modules_in_conn(&conn, query).unwrap();
+        assert_eq!(
+            hits.len(),
+            1,
+            "query `{query}` should return exactly one inert notice"
+        );
+        let notice = &hits[0];
+        assert_eq!(notice.item_type, "notice");
+        assert_eq!(notice.action, "none");
+        assert!(
+            notice.title.contains("Automation & Developer Tools"),
+            "notice title should name Automation & Developer Tools: {}",
+            notice.title
+        );
+        assert!(
+            notice.title.contains("Settings → Modules")
+                || notice.subtitle.contains("Settings → Modules"),
+            "notice should direct user to Settings → Modules: title={}, subtitle={}",
+            notice.title,
+            notice.subtitle
+        );
+        assert_eq!(notice.subtitle, "Settings → Modules");
+    }
+
+    // Turning Automation ON restores normal `/script` results.
+    set_module_setting(&conn, AUTOMATION_MODULE_KEY, "true");
+    let all_scripts = search_keyword_for_modules_in_conn(&conn, "/script").unwrap();
+    assert_eq!(all_scripts.len(), 2);
+    assert!(all_scripts.iter().all(|r| r.item_type == "script"));
+
+    let filtered = search_keyword_for_modules_in_conn(&conn, "/script release").unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, "s1");
+    assert_eq!(filtered[0].action, "execute_script");
+}
+
+#[test]
+fn search_semantic_omits_scripts_without_deleting_vectors_and_restores_immediately_when_on() {
+    let conn = db::open_in_memory().unwrap();
+    seed_searchable_workspace_and_scripts(&conn);
+
+    // Seed 14 scripts with vectors closer to the query than the workspace/link so
+    // we also prove disabled script vectors never crowd out non-script semantic hits.
+    let unit = |a: f32, b: f32| {
+        let mut v = vec![0f32; EMBEDDING_DIM];
+        v[0] = a;
+        v[1] = b;
+        embedding_to_blob(&v)
+    };
+    conn.execute(
+        "INSERT INTO vec_items (item_id, item_type, embedding) VALUES
+            ('s1', 'script', ?1),
+            ('s2', 'script', ?1),
+            ('w1', 'workspace', ?2),
+            ('r1', 'link', ?2)",
+        params![unit(1.0, 0.0), unit(0.6, 0.8)],
+    )
+    .unwrap();
+    for i in 0..12 {
+        let id = format!("s-extra-{i}");
+        conn.execute(
+            "INSERT INTO automation_scripts (id, workspace_id, title, script_type, script_content)
+             VALUES (?1, 'w1', ?2, 'python', 'print(1)')",
+            params![id, format!("Extra Script {i}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vec_items (item_id, item_type, embedding) VALUES (?1, 'script', ?2)",
+            params![id, unit(1.0, 0.0)],
+        )
+        .unwrap();
+    }
+
+    let initial_vec_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM vec_items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(initial_vec_count, 16);
+
+    // Automation OFF: semantic search omits all scripts, still surfaces workspace/link,
+    // and leaves vec_items completely untouched.
+    set_module_setting(&conn, AUTOMATION_MODULE_KEY, "false");
+    let query_blob = unit(1.0, 0.0);
+    let off_hits = search_semantic_in_conn(&conn, &query_blob).unwrap();
+    assert!(
+        off_hits.iter().all(|r| r.item_type != "script"),
+        "semantic search must omit scripts when Automation is OFF: {off_hits:?}"
+    );
+    let off_ids: Vec<&str> = off_hits.iter().map(|r| r.id.as_str()).collect();
+    assert!(off_ids.contains(&"w1"));
+    assert!(off_ids.contains(&"r1"));
+
+    let vec_count_after_off: i64 = conn
+        .query_row("SELECT COUNT(*) FROM vec_items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        vec_count_after_off, initial_vec_count,
+        "toggling/searching with Automation OFF must never delete vec_items rows"
+    );
+
+    // Automation ON: previously indexed scripts immediately return without reindexing.
+    set_module_setting(&conn, AUTOMATION_MODULE_KEY, "true");
+    let on_hits = search_semantic_in_conn(&conn, &query_blob).unwrap();
+    assert!(
+        on_hits.iter().any(|r| r.item_type == "script"),
+        "re-enabling Automation must immediately return previously indexed scripts"
+    );
+    assert_eq!(on_hits.len(), 12, "semantic results stay capped at SEMANTIC_LIMIT");
 }

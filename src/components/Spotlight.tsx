@@ -8,11 +8,19 @@ import {
   Sparkles,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { emitTo } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { getSettings } from "../api/settings";
 import { searchAll } from "../api/search";
 import { executeScript } from "../api/scripts";
 import { launchResource } from "../api/resources";
+import {
+  DEFAULT_MODULE_STATE,
+  MODULES_CHANGED_EVENT,
+  buildSpotlightFilterTip,
+  buildSpotlightPlaceholder,
+  resolveModuleState,
+  type ModuleState,
+} from "../utils/modules";
 import { displayAccelerator, platform } from "../utils/platform";
 import type { SearchResult } from "../types";
 
@@ -34,6 +42,7 @@ export default function Spotlight() {
   // Read here rather than at module scope: module bodies run before
   // `loadPlatform()` resolves, so a const would hold the Windows fallback.
   const [shortcut, setShortcut] = useState(() => platform().defaultShortcut);
+  const [modules, setModules] = useState<ModuleState>(DEFAULT_MODULE_STATE);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selected, setSelected] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -41,16 +50,67 @@ export default function Spotlight() {
   const listRef = useRef<HTMLUListElement>(null);
   const [summons, setSummons] = useState(0);
 
+  const refreshSettings = useCallback(() => {
+    let cancelled = false;
+    getSettings()
+      .then((s) => {
+        if (cancelled) return;
+        const stored = s["spotlight_shortcut"]?.trim();
+        if (stored) setShortcut(stored);
+        setModules(resolveModuleState(s));
+      })
+      // A stale hint is cosmetic; defaults are already shown.
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // The spotlight window is hidden and re-shown rather than created and
   // destroyed, so this component mounts once and a mount animation would play
   // exactly one time -- on the first summon of the session, and never again.
-  // Bumping a key on focus replays it each time the window comes forward.
+  // Bumping a key on focus replays it each time the window comes forward, and
+  // refreshing settings here keeps module hints in sync as a fallback even if
+  // a cross-window event was missed.
   useEffect(() => {
+    let cancelPending: (() => void) | undefined;
     function onFocus() {
       setSummons((n) => n + 1);
+      cancelPending?.();
+      cancelPending = refreshSettings();
     }
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    return () => {
+      cancelPending?.();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refreshSettings]);
+
+  // Live cross-window module sync from Settings → Modules (and backup restore)
+  // in the main window.
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    try {
+      void Promise.resolve(
+        listen<ModuleState>(MODULES_CHANGED_EVENT, (event) => {
+          if (!cancelled && event.payload) {
+            setModules(event.payload);
+          }
+        })
+      )
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore if Tauri event API is unavailable in tests.
+    }
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
 
   // Focusing has to happen HERE rather than in the listener above. The key
@@ -81,7 +141,7 @@ export default function Spotlight() {
         .finally(() => setLoading(false));
     }, 140);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, modules.automation]);
 
   useEffect(() => {
     listRef.current
@@ -89,19 +149,7 @@ export default function Spotlight() {
       [selected]?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
-  useEffect(() => {
-    let cancelled = false;
-    getSettings()
-      .then((s) => {
-        const stored = s["spotlight_shortcut"]?.trim();
-        if (!cancelled && stored) setShortcut(stored);
-      })
-      // A stale hint is cosmetic; the default is already shown.
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  useEffect(() => refreshSettings(), [refreshSettings]);
 
   const hide = useCallback(() => {
     void invoke("hide_spotlight").catch(() => {});
@@ -182,7 +230,7 @@ export default function Spotlight() {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
           maxLength={100}
-          placeholder="Search workspaces, links, folders, scripts…"
+          placeholder={buildSpotlightPlaceholder(modules)}
           className="h-14 w-full bg-transparent text-[15px] text-ink-strong placeholder-ink-faint outline-none"
         />
         <kbd className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] text-ink-faint">
@@ -191,7 +239,7 @@ export default function Spotlight() {
       </div>
 
       <div className="px-4 pt-1.5 text-[10px] text-ink-faint">
-        <div>Tip: Filter results using /ws, /link, /folder, /script, or /ai</div>
+        <div>{buildSpotlightFilterTip(modules)}</div>
         <div className="mt-0.5">Press Enter on an empty search to open Orion</div>
       </div>
 

@@ -20,13 +20,13 @@ See the PRD's **Implementation Decisions (Search & Spotlight Enforcement)** and 
 
 ## Acceptance criteria
 
-- [ ] When Automation is OFF, Rust `search_all` omits scripts from unscoped keyword search and `/ai` semantic search while leaving `vec_items` rows intact; re-enabling Automation immediately returns script results again without reindexing.
-- [ ] When Automation is OFF, typing `/script ...` returns a single inert `notice` item explaining that Automation & Developer Tools is off and can be enabled in `Settings → Modules` (and clicking it opens the main window).
-- [ ] When Automation is OFF, Spotlight's placeholder omits `"scripts"` and its filter tip omits `"/script"`; when ON, both appear as before.
-- [ ] Toggling Automation in the main window updates Spotlight live (via cross-window sync event and/or focus refresh) without restarting Orion.
-- [ ] Rust contract tests cover `search_all` keyword, `/ai`, and `/script` behavior with Automation OFF vs ON; Vitest tests cover Spotlight dynamic placeholder, filter tip, and live sync.
-- [ ] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(042)` in the code wherever it lives in code.
+- [x] When Automation is OFF, Rust `search_all` omits scripts from unscoped keyword search and `/ai` semantic search while leaving `vec_items` rows intact; re-enabling Automation immediately returns script results again without reindexing.
+- [x] When Automation is OFF, typing `/script ...` returns a single inert `notice` item explaining that Automation & Developer Tools is off and can be enabled in `Settings → Modules` (and clicking it opens the main window).
+- [x] When Automation is OFF, Spotlight's placeholder omits `"scripts"` and its filter tip omits `"/script"`; when ON, both appear as before.
+- [x] Toggling Automation in the main window updates Spotlight live (via cross-window sync event and/or focus refresh) without restarting Orion.
+- [x] Rust contract tests cover `search_all` keyword, `/ai`, and `/script` behavior with Automation OFF vs ON; Vitest tests cover Spotlight dynamic placeholder, filter tip, and live sync.
+- [x] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(042)` in the code wherever it lives in code.
 
 ## Compromises allowed
 
@@ -36,7 +36,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Spotlight UI, Rust `search_all`, and cross-window sync do not yet enforce `Automation` module visibility → backend enforcement, dynamic Spotlight hints, and live cross-window sync implemented and tested (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
+- [x] [skipped] Spotlight UI, Rust `search_all`, and cross-window sync do not yet enforce `Automation` module visibility → backend enforcement, dynamic Spotlight hints, and live cross-window sync implemented and tested (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

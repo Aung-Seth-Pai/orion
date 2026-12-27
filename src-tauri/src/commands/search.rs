@@ -642,13 +642,48 @@ fn ai_not_ready_notice() -> SearchResult {
     }
 }
 
+/// Shown instead of results when someone explicitly types `/script` while
+/// Automation & Developer Tools is turned off. Inert for the same reason as
+/// [`ai_not_ready_notice`]: clicking it surfaces the main window so the user
+/// can opt in deliberately in Settings → Modules.
+fn automation_disabled_notice() -> SearchResult {
+    SearchResult {
+        item_type: "notice".to_string(),
+        id: "automation-module-disabled".to_string(),
+        title: "Automation & Developer Tools is off. Enable it in Settings → Modules to search scripts."
+            .to_string(),
+        subtitle: "Settings → Modules".to_string(),
+        action: "none".to_string(),
+    }
+}
+
 /// Connection-level semantic KNN search and hit hydration core behind
 /// [`search_all`] `/ai` scope; testable without downloading the MiniLM model.
+///
+/// Enforces `Automation & Developer Tools` visibility without modifying or
+/// deleting rows in `vec_items`, so re-enabling Automation restores indexed
+/// scripts immediately without reindexing.
 pub fn search_semantic_in_conn(
     conn: &rusqlite::Connection,
     query_embedding_blob: &[u8],
 ) -> Result<Vec<SearchResult>, String> {
-    let hits = knn_search(conn, query_embedding_blob, SEMANTIC_LIMIT)?;
+    let automation_enabled =
+        crate::modules::is_module_enabled(conn, crate::modules::ModuleId::Automation);
+    let script_vec_count: i64 = if automation_enabled {
+        0
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM vec_items WHERE item_type = ?1",
+            params![INDEX_SCRIPT],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+    };
+    let hits = knn_search(
+        conn,
+        query_embedding_blob,
+        SEMANTIC_LIMIT.saturating_add(script_vec_count),
+    )?;
 
     // No neighbours at all means the index is empty, not that the query
     // matched nothing: KNN always returns the k closest vectors that exist.
@@ -656,10 +691,16 @@ pub fn search_semantic_in_conn(
         return Ok(vec![ai_index_empty_notice()]);
     }
 
-    let mut results = Vec::with_capacity(hits.len());
+    let mut results = Vec::with_capacity(SEMANTIC_LIMIT as usize);
     for (id, item_type) in hits {
+        if !automation_enabled && item_type == INDEX_SCRIPT {
+            continue;
+        }
         if let Some(result) = hydrate_semantic_hit(conn, &id, &item_type)? {
             results.push(result);
+            if results.len() >= SEMANTIC_LIMIT as usize {
+                break;
+            }
         }
     }
     Ok(results)
@@ -683,11 +724,10 @@ async fn semantic_search(
     .map_err(|e| format!("background task failed: {e}"))?
 }
 
-/// Connection-level scoped keyword search core behind [`search_all`]; pinned by
-/// `tests/commands_contract.rs`. Keep re-exported from `commands`.
-pub fn search_keyword_in_conn(
+fn search_keyword_with_automation_in_conn(
     conn: &rusqlite::Connection,
     query: &str,
+    automation_enabled: bool,
 ) -> Result<Vec<SearchResult>, String> {
     let (scope, term) = parse_search_scope(query);
     if term.is_empty() && matches!(scope, SearchScope::All | SearchScope::Semantic) {
@@ -699,6 +739,9 @@ pub fn search_keyword_in_conn(
     if scope == SearchScope::Semantic {
         return Ok(vec![ai_not_ready_notice()]);
     }
+    if scope == SearchScope::Scripts && !automation_enabled {
+        return Ok(vec![automation_disabled_notice()]);
+    }
 
     let pattern = build_like_pattern(&term);
     let mut arms: Vec<&str> = Vec::new();
@@ -707,7 +750,9 @@ pub fn search_keyword_in_conn(
             arms.push(SEARCH_ARM_WORKSPACES);
             arms.push(SEARCH_ARM_LINKS);
             arms.push(SEARCH_ARM_FOLDERS);
-            arms.push(SEARCH_ARM_SCRIPTS);
+            if automation_enabled {
+                arms.push(SEARCH_ARM_SCRIPTS);
+            }
         }
         SearchScope::Workspaces => arms.push(SEARCH_ARM_WORKSPACES),
         SearchScope::Links => arms.push(SEARCH_ARM_LINKS),
@@ -761,6 +806,30 @@ pub fn search_keyword_in_conn(
     Ok(results)
 }
 
+/// Connection-level scoped keyword search core pinned by
+/// `tests/commands_contract.rs` (E3), running with scripts enabled on bare
+/// in-memory databases. Production [`search_all`] calls
+/// [`search_keyword_for_modules_in_conn`].
+pub fn search_keyword_in_conn(
+    conn: &rusqlite::Connection,
+    query: &str,
+) -> Result<Vec<SearchResult>, String> {
+    search_keyword_with_automation_in_conn(conn, query, true)
+}
+
+/// Module-aware connection-level scoped keyword search core behind
+/// [`search_all`]. Reads `Automation & Developer Tools` state from
+/// `app_settings`, omitting scripts from unscoped queries and returning an
+/// inert notice for explicit `/script` queries when Automation is OFF.
+pub fn search_keyword_for_modules_in_conn(
+    conn: &rusqlite::Connection,
+    query: &str,
+) -> Result<Vec<SearchResult>, String> {
+    let automation_enabled =
+        crate::modules::is_module_enabled(conn, crate::modules::ModuleId::Automation);
+    search_keyword_with_automation_in_conn(conn, query, automation_enabled)
+}
+
 #[tauri::command]
 pub async fn search_all(
     app: AppHandle,
@@ -792,7 +861,7 @@ pub async fn search_all(
 
     spawn_blocking(move || {
         let guard = lock_db(&conn)?;
-        search_keyword_in_conn(&guard, &query)
+        search_keyword_for_modules_in_conn(&guard, &query)
     })
     .await
     .map_err(|e| format!("background task failed: {e}"))?
@@ -1178,6 +1247,17 @@ mod tests {
         // The two notices mean different things and must not be confusable:
         // one says "download the model", the other "the model is fine, rebuild".
         assert_ne!(notice.id, ai_not_ready_notice().id);
+    }
+
+    #[test]
+    fn the_automation_disabled_notice_is_inert_and_distinct() {
+        let notice = automation_disabled_notice();
+        assert_eq!(notice.action, "none", "it must not launch anything");
+        assert_eq!(notice.item_type, "notice");
+        assert!(notice.title.contains("Automation & Developer Tools"));
+        assert_eq!(notice.subtitle, "Settings → Modules");
+        assert_ne!(notice.id, ai_not_ready_notice().id);
+        assert_ne!(notice.id, ai_index_empty_notice().id);
     }
 
     /// An empty index is the state `import_data` leaves behind, and it must
