@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { getSettings, updateSetting, getAiStatus, invoke } = vi.hoisted(() => ({
@@ -59,8 +59,12 @@ describe("SettingsView Modules tab", () => {
 
     // Wait for initial General tab settings hydration before switching tabs.
     await waitFor(() => {
-      expect(screen.getByLabelText("Default IDE Command")).toBeEnabled();
+      expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toBeEnabled();
     });
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Custom Interpreters")).not.toBeInTheDocument();
 
     expect(screen.getByRole("button", { name: "General" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Modules" })).toBeInTheDocument();
@@ -91,7 +95,7 @@ describe("SettingsView Modules tab", () => {
     render(<SettingsView onError={onError} onDataReplaced={vi.fn()} />);
 
     await waitFor(() => {
-      expect(screen.getByLabelText("Default IDE Command")).toBeEnabled();
+      expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toBeEnabled();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Modules" }));
@@ -121,5 +125,65 @@ describe("SettingsView Modules tab", () => {
       expect(tasksSwitch).toHaveAttribute("aria-checked", "true");
     });
     expect(onError).toHaveBeenCalledWith("Error: database locked");
+  });
+
+  it("renders inline Automation settings inside the Automation module card and preserves edited values across toggle cycles", async () => {
+    getSettings.mockResolvedValue({
+      "module.tasks.enabled": "true",
+      "module.automation.enabled": "false",
+      default_ide: "code",
+      python_path: "/opt/venv/bin/python",
+      node_path: "",
+    });
+    render(<SettingsView onError={vi.fn()} onDataReplaced={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Modules" }));
+    const automationSwitch = await screen.findByRole("switch", {
+      name: "Automation & Developer Tools",
+    });
+
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
+
+    // Turn ON -> inputs appear inside the Automation card.
+    fireEvent.click(automationSwitch);
+    const automationCard = screen.getByRole("region", {
+      name: "Automation & Developer Tools",
+    });
+    const ideInput = await within(automationCard).findByLabelText(
+      "Default IDE Command"
+    );
+    expect(ideInput).toHaveValue("code");
+    expect(
+      within(automationCard).getByText("Custom Interpreters")
+    ).toBeInTheDocument();
+    expect(
+      within(automationCard).getByLabelText("Python Executable Path")
+    ).toHaveValue("/opt/venv/bin/python");
+    expect(
+      within(automationCard).getByLabelText("Node.js Executable Path")
+    ).toHaveValue("");
+
+    // Edit and flush on Enter, then toggle OFF and ON again -> latest value stays intact.
+    fireEvent.change(ideInput, { target: { value: "cursor" } });
+    fireEvent.keyDown(ideInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(updateSetting).toHaveBeenCalledWith("default_ide", "cursor");
+    });
+
+    fireEvent.click(automationSwitch);
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(automationSwitch);
+    expect(await screen.findByLabelText("Default IDE Command")).toHaveValue(
+      "cursor"
+    );
   });
 });

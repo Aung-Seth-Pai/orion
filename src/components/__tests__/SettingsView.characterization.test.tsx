@@ -70,6 +70,8 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   node_path: "",
   pomodoro_minutes: "25",
   spotlight_shortcut: "CmdOrCtrl+Shift+O",
+  "module.tasks.enabled": "true",
+  "module.automation.enabled": "false",
 };
 
 const EMPTY_AI_STATUS: AiStatus = {
@@ -119,10 +121,22 @@ async function renderSettings(settingsOverrides: Record<string, string> = {}) {
 
   // Wait until initial getSettings() hydration finishes and inputs unlock.
   await waitFor(() => {
-    expect(screen.getByLabelText("Default IDE Command")).toBeEnabled();
+    expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toBeEnabled();
   });
 
   return { ...rendered, onError, onDataReplaced };
+}
+
+async function openModulesTab(settingsOverrides: Record<string, string> = {}) {
+  const ctx = await renderSettings(settingsOverrides);
+  fireEvent.click(screen.getByRole("button", { name: "Modules" }));
+  await screen.findByRole("switch", { name: "Automation & Developer Tools" });
+  if (settingsOverrides["module.automation.enabled"] === "true") {
+    await waitFor(() => {
+      expect(screen.getByLabelText("Default IDE Command")).toBeEnabled();
+    });
+  }
+  return ctx;
 }
 
 beforeEach(() => {
@@ -149,12 +163,33 @@ afterEach(() => {
 });
 
 describe("SettingsView tabs and General preferences (E5)", () => {
-  it("switches cleanly across General, AI Search, and Data tabs", async () => {
-    await renderSettings();
+  it("switches cleanly across General, Modules, AI Search, and Data tabs and keeps General calm", async () => {
+    await renderSettings({ "module.automation.enabled": "true" });
 
     expect(screen.getByText("Launch on System Startup")).toBeInTheDocument();
+    expect(screen.getByLabelText("Default Browser")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Pomodoro Duration (minutes)")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Global Search Shortcut")).toBeInTheDocument();
+    expect(screen.getByText("Troubleshooting & Updates")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Custom Interpreters")).not.toBeInTheDocument();
     expect(screen.queryByText("Semantic Search")).not.toBeInTheDocument();
     expect(screen.queryByText("Export data backup")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Modules" }));
+    expect(
+      await screen.findByRole("switch", { name: "Tasks" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "Automation & Developer Tools" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Launch on System Startup")
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "AI Search" }));
     await waitFor(() => {
@@ -177,30 +212,32 @@ describe("SettingsView tabs and General preferences (E5)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "General" }));
     await waitFor(() => {
-      expect(screen.getByLabelText("Default IDE Command")).toBeEnabled();
+      expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toBeEnabled();
     });
     expect(screen.getByText("Launch on System Startup")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
   });
 
   it("hydrates settings and persists startup toggle with rollback on error", async () => {
     const { onError } = await renderSettings({
       launch_on_startup: "true",
-      default_ide: "cursor",
-      python_path: "C:\\venv\\python.exe",
-      node_path: "C:\\node\\node.exe",
       pomodoro_minutes: "40",
     });
 
     const startupSwitch = screen.getByRole("switch");
     expect(startupSwitch).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByLabelText("Default IDE Command")).toHaveValue("cursor");
-    expect(screen.getByLabelText("Python Executable Path")).toHaveValue(
-      "C:\\venv\\python.exe"
-    );
-    expect(screen.getByLabelText("Node.js Executable Path")).toHaveValue(
-      "C:\\node\\node.exe"
-    );
     expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toHaveValue(40);
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Python Executable Path")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Node.js Executable Path")
+    ).not.toBeInTheDocument();
 
     // Toggle off succeeds.
     fireEvent.click(startupSwitch);
@@ -241,84 +278,6 @@ describe("SettingsView tabs and General preferences (E5)", () => {
         screen.getByText("Update 0.6.0 is available for download.")
       ).toBeInTheDocument();
     });
-  });
-
-  it("debounces path saves by 500ms, trims values, and rolls back on save failure", async () => {
-    const { onError } = await renderSettings({ python_path: "" });
-    const pythonInput = screen.getByLabelText("Python Executable Path");
-
-    vi.useFakeTimers();
-    fireEvent.change(pythonInput, {
-      target: { value: "  C:\\venvs\\dev\\python.exe  " },
-    });
-
-    await act(async () => {
-      vi.advanceTimersByTime(499);
-    });
-    expect(updateSetting).not.toHaveBeenCalled();
-
-    await act(async () => {
-      vi.advanceTimersByTime(1);
-    });
-    expect(updateSetting).toHaveBeenCalledTimes(1);
-    expect(updateSetting).toHaveBeenCalledWith(
-      "python_path",
-      "C:\\venvs\\dev\\python.exe"
-    );
-
-    // A failing save reverts the input back to the last persisted path.
-    updateSetting.mockRejectedValueOnce(new Error("db locked"));
-    fireEvent.change(pythonInput, { target: { value: "C:\\broken\\python.exe" } });
-    await act(async () => {
-      vi.advanceTimersByTime(500);
-      await Promise.resolve();
-    });
-
-    expect(onError).toHaveBeenCalledWith("Error: db locked");
-    expect(pythonInput).toHaveValue("C:\\venvs\\dev\\python.exe");
-  });
-
-  it("flushes debounced path edits immediately on Enter without double-saving", async () => {
-    await renderSettings({ default_ide: "code" });
-    const ideInput = screen.getByLabelText("Default IDE Command");
-
-    vi.useFakeTimers();
-    fireEvent.change(ideInput, { target: { value: "  cursor  " } });
-    expect(updateSetting).not.toHaveBeenCalled();
-
-    fireEvent.keyDown(ideInput, { key: "Enter" });
-    expect(updateSetting).toHaveBeenCalledTimes(1);
-    expect(updateSetting).toHaveBeenCalledWith("default_ide", "cursor");
-
-    // Advancing past the original debounce window must not re-fire.
-    await act(async () => {
-      vi.advanceTimersByTime(600);
-    });
-    expect(updateSetting).toHaveBeenCalledTimes(1);
-
-    // Clearing Default IDE falls back to "code".
-    fireEvent.change(ideInput, { target: { value: "   " } });
-    fireEvent.keyDown(ideInput, { key: "Enter" });
-    expect(updateSetting).toHaveBeenLastCalledWith("default_ide", "code");
-  });
-
-  it("flushes pending debounced path edits on unmount", async () => {
-    const { unmount } = await renderSettings({ node_path: "" });
-    const nodeInput = screen.getByLabelText("Node.js Executable Path");
-
-    vi.useFakeTimers();
-    fireEvent.change(nodeInput, {
-      target: { value: "  D:\\tools\\node\\node.exe  " },
-    });
-    expect(updateSetting).not.toHaveBeenCalled();
-
-    unmount();
-
-    expect(updateSetting).toHaveBeenCalledTimes(1);
-    expect(updateSetting).toHaveBeenCalledWith(
-      "node_path",
-      "D:\\tools\\node\\node.exe"
-    );
   });
 
   it("updates the Spotlight shortcut and rolls back when backend rejects a conflict", async () => {
@@ -403,6 +362,154 @@ describe("SettingsView tabs and General preferences (E5)", () => {
     expect(localStorage.getItem("orion.theme")).toBe("ember");
     expect(onError).toHaveBeenCalledWith(
       "Could not save the theme: Error: disk full"
+    );
+  });
+});
+
+describe("SettingsView Modules tab and inline Automation settings (E5)", () => {
+  it("hides IDE and Custom Interpreter settings when Automation is OFF and reveals them inline inside the Automation card when enabled without clearing stored values on disable", async () => {
+    await openModulesTab({
+      "module.automation.enabled": "false",
+      default_ide: "cursor",
+      python_path: "C:\\venv\\python.exe",
+      node_path: "C:\\node\\node.exe",
+    });
+
+    const automationSwitch = screen.getByRole("switch", {
+      name: "Automation & Developer Tools",
+    });
+    expect(automationSwitch).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Custom Interpreters")).not.toBeInTheDocument();
+
+    // Enabling Automation reveals the inline settings with stored values intact.
+    fireEvent.click(automationSwitch);
+    expect(automationSwitch).toHaveAttribute("aria-checked", "true");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Default IDE Command")).toHaveValue("cursor");
+    });
+    expect(screen.getByLabelText("Python Executable Path")).toHaveValue(
+      "C:\\venv\\python.exe"
+    );
+    expect(screen.getByLabelText("Node.js Executable Path")).toHaveValue(
+      "C:\\node\\node.exe"
+    );
+    expect(updateSetting).toHaveBeenCalledWith(
+      "module.automation.enabled",
+      "true"
+    );
+
+    // Disabling Automation hides the inputs without clearing stored path keys.
+    updateSetting.mockClear();
+    fireEvent.click(automationSwitch);
+    expect(automationSwitch).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Custom Interpreters")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(updateSetting).toHaveBeenCalledWith(
+        "module.automation.enabled",
+        "false"
+      );
+    });
+    expect(updateSetting).toHaveBeenCalledTimes(1);
+
+    // Re-enabling shows the same stored values again.
+    fireEvent.click(automationSwitch);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Default IDE Command")).toHaveValue("cursor");
+    });
+  });
+
+  it("debounces path saves by 500ms, trims values, and rolls back on save failure", async () => {
+    const { onError } = await openModulesTab({
+      "module.automation.enabled": "true",
+      python_path: "",
+    });
+    const pythonInput = screen.getByLabelText("Python Executable Path");
+
+    vi.useFakeTimers();
+    fireEvent.change(pythonInput, {
+      target: { value: "  C:\\venvs\\dev\\python.exe  " },
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(499);
+    });
+    expect(updateSetting).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(updateSetting).toHaveBeenCalledTimes(1);
+    expect(updateSetting).toHaveBeenCalledWith(
+      "python_path",
+      "C:\\venvs\\dev\\python.exe"
+    );
+
+    // A failing save reverts the input back to the last persisted path.
+    updateSetting.mockRejectedValueOnce(new Error("db locked"));
+    fireEvent.change(pythonInput, {
+      target: { value: "C:\\broken\\python.exe" },
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      await Promise.resolve();
+    });
+
+    expect(onError).toHaveBeenCalledWith("Error: db locked");
+    expect(pythonInput).toHaveValue("C:\\venvs\\dev\\python.exe");
+  });
+
+  it("flushes debounced path edits immediately on Enter without double-saving", async () => {
+    await openModulesTab({
+      "module.automation.enabled": "true",
+      default_ide: "code",
+    });
+    const ideInput = screen.getByLabelText("Default IDE Command");
+
+    vi.useFakeTimers();
+    fireEvent.change(ideInput, { target: { value: "  cursor  " } });
+    expect(updateSetting).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(ideInput, { key: "Enter" });
+    expect(updateSetting).toHaveBeenCalledTimes(1);
+    expect(updateSetting).toHaveBeenCalledWith("default_ide", "cursor");
+
+    // Advancing past the original debounce window must not re-fire.
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(updateSetting).toHaveBeenCalledTimes(1);
+
+    // Clearing Default IDE falls back to "code".
+    fireEvent.change(ideInput, { target: { value: "   " } });
+    fireEvent.keyDown(ideInput, { key: "Enter" });
+    expect(updateSetting).toHaveBeenLastCalledWith("default_ide", "code");
+  });
+
+  it("flushes pending debounced path edits on unmount", async () => {
+    const { unmount } = await openModulesTab({
+      "module.automation.enabled": "true",
+      node_path: "",
+    });
+    const nodeInput = screen.getByLabelText("Node.js Executable Path");
+
+    vi.useFakeTimers();
+    fireEvent.change(nodeInput, {
+      target: { value: "  D:\\tools\\node\\node.exe  " },
+    });
+    expect(updateSetting).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(updateSetting).toHaveBeenCalledTimes(1);
+    expect(updateSetting).toHaveBeenCalledWith(
+      "node_path",
+      "D:\\tools\\node\\node.exe"
     );
   });
 });
