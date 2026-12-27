@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +154,12 @@ pub struct BackupPayload {
     pub tasks: Vec<Task>,
     #[serde(default)]
     pub workspace_env_vars: Vec<EnvVar>,
+    /// Stored `app_settings` key-value pairs (including `module.*.enabled`,
+    /// theme, IDE/interpreter overrides, and preferences). Omitted when empty
+    /// to preserve legacy minimal backup JSON shape and defaulted on
+    /// deserialize so v1/v2/v0.7 backups without `appSettings` import cleanly.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub app_settings: BTreeMap<String, String>,
 }
 
 /// Everything the frontend needs to know about the host platform, fetched once

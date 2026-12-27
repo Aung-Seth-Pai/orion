@@ -18,13 +18,13 @@ See the PRD's **Implementation Decisions (Database, Backups & `.orionpack` Compa
 
 ## Acceptance criteria
 
-- [ ] Personal Backup export captures all tables (including tasks, scripts, env vars, and module settings) regardless of which modules are toggled OFF.
-- [ ] Restoring a v0.7 Personal Backup containing scripts, env vars, or custom IDE/interpreter settings auto-enables `module.automation.enabled = "true"`; restoring a v0.7 backup without developer data sets it to `"false"`.
-- [ ] Restoring a v0.8 Personal Backup preserves its explicit `module.tasks.enabled` and `module.automation.enabled` values verbatim (even when Automation is explicitly OFF while scripts exist).
-- [ ] After a full backup restore in the UI, the main app shell re-hydrates module states so workspace and Settings immediately match the restored database.
-- [ ] Rust contract tests verify v0–v3 DB migration + module defaults, v0.7 backup restore auto-detection, v0.8 backup restore preservation, and full-table export when modules are OFF (keeping E1 and E2 green).
-- [ ] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(040)` in the code wherever it lives in code.
+- [x] Personal Backup export captures all tables (including tasks, scripts, env vars, and module settings) regardless of which modules are toggled OFF.
+- [x] Restoring a v0.7 Personal Backup containing scripts, env vars, or custom IDE/interpreter settings auto-enables `module.automation.enabled = "true"`; restoring a v0.7 backup without developer data sets it to `"false"`.
+- [x] Restoring a v0.8 Personal Backup preserves its explicit `module.tasks.enabled` and `module.automation.enabled` values verbatim (even when Automation is explicitly OFF while scripts exist).
+- [x] After a full backup restore in the UI, the main app shell re-hydrates module states so workspace and Settings immediately match the restored database.
+- [x] Rust contract tests verify v0–v3 DB migration + module defaults, v0.7 backup restore auto-detection, v0.8 backup restore preservation, and full-table export when modules are OFF (keeping E1 and E2 green).
+- [x] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(040)` in the code wherever it lives in code.
 
 ## Compromises allowed
 
@@ -34,7 +34,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Full Personal Backup restore does not yet invoke `ensure_module_defaults` after replacing the database → wired into full backup restore with frontend state refresh and contract tests (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
+- [x] [skipped] Full Personal Backup restore does not yet invoke `ensure_module_defaults` after replacing the database → wired into full backup restore with frontend state refresh and contract tests (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

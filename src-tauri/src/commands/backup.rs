@@ -3,7 +3,7 @@
 //! orphan pruning and cross-platform summary, `app_settings` CRUD, Spotlight
 //! shortcut persistence, and autostart control.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::params;
@@ -358,6 +358,23 @@ pub fn export_all_data_from_conn(
             .map_err(|e| format!("failed to read env var row: {e}"))?
     };
 
+    let app_settings = {
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM app_settings ORDER BY key ASC")
+            .map_err(|e| format!("failed to prepare query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| format!("failed to query settings: {e}"))?;
+        let mut map = BTreeMap::new();
+        for row in rows {
+            let (key, value) = row.map_err(|e| format!("failed to read setting row: {e}"))?;
+            map.insert(key, value);
+        }
+        map
+    };
+
     let payload = BackupPayload {
         version: BACKUP_VERSION + 1,
         exported_at,
@@ -367,6 +384,7 @@ pub fn export_all_data_from_conn(
         timer_logs,
         tasks,
         workspace_env_vars: env_vars,
+        app_settings,
     };
 
     let json = serde_json::to_string(&payload)
@@ -760,6 +778,8 @@ fn replace_database_with_backup(
         .map_err(|e| format!("failed to clear resources: {e}"))?;
     tx.execute("DELETE FROM workspaces", [])
         .map_err(|e| format!("failed to clear workspaces: {e}"))?;
+    tx.execute("DELETE FROM app_settings", [])
+        .map_err(|e| format!("failed to clear settings: {e}"))?;
 
     for workspace in &payload.workspaces {
         insert_workspace(&tx, workspace)?;
@@ -779,10 +799,16 @@ fn replace_database_with_backup(
     for env_var in &payload.workspace_env_vars {
         insert_env_var(&tx, env_var)?;
     }
+    for (key, value) in &payload.app_settings {
+        update_setting_in_conn(&tx, key, value)?;
+    }
 
-    // COMPROMISE(038): Full Personal Backup restore does not yet invoke
-    // `crate::modules::ensure_module_defaults` after replacing DB tables;
-    // resolved in issues/040-v07-upgrade-and-backup-restore-module-detection.md.
+    // Initialize any missing module toggles inside the same transaction so
+    // v0.7 backups auto-enable Automation when developer data is present,
+    // while v0.8 backups preserve their explicit module toggle choices.
+    crate::modules::ensure_module_defaults(&tx)
+        .map_err(|e| format!("failed to initialize module defaults after restore: {e}"))?;
+
     // If any insert above failed, dropping `tx` rolls everything back.
     tx.commit()
         .map_err(|e| format!("failed to commit import: {e}"))?;
@@ -992,6 +1018,7 @@ mod tests {
             timer_logs: vec![],
             tasks: vec![],
             workspace_env_vars: vec![],
+            app_settings: BTreeMap::new(),
         };
         summarise_import(&payload)
     }
