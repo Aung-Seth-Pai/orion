@@ -184,4 +184,161 @@ describe("App end-to-end Settings → Modules to Workspace UI flow", () => {
     // Focus Timer remains always-on Core.
     expect(screen.getByTitle("Start stopwatch")).toBeInTheDocument();
   });
+
+  it("re-hydrates module states in Settings and Workspace immediately after a full Personal Backup restore", async () => {
+    const settings: Record<string, string> = {
+      "module.tasks.enabled": "true",
+      "module.automation.enabled": "false",
+    };
+    let workspaces: Workspace[] = [WORKSPACE];
+    let resources: Resource[] = [FOLDER];
+    let restored = false;
+
+    const restoredWorkspace: Workspace = {
+      id: "ws-restored",
+      name: "Restored Dev",
+      color: "#22c55e",
+      icon: null,
+      sortOrder: 0,
+      createdAt: "2026-12-02T00:00:00Z",
+      timerResetAt: 0,
+    };
+    const restoredFolder: Resource = {
+      id: "res-restored",
+      workspaceId: "ws-restored",
+      type: "folder",
+      title: "Backend Repo",
+      targetPath: "C:\\Users\\alex\\backend",
+      preferredApp: "default",
+      profileName: null,
+      sortOrder: 0,
+      createdAt: "2026-12-02T00:00:00Z",
+    };
+
+    invokeMock.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        switch (cmd) {
+          case "get_workspaces":
+            return workspaces;
+          case "get_settings":
+            return { ...settings };
+          case "update_setting": {
+            const key = String(args?.key ?? "");
+            const value = String(args?.value ?? "");
+            settings[key] = value;
+            return undefined;
+          }
+          case "inspect_backup":
+            return { encrypted: false };
+          case "import_data": {
+            // Simulate backend replacing tables and running ensure_module_defaults
+            // for a v0.7 developer backup containing scripts and custom IDE.
+            restored = true;
+            workspaces = [restoredWorkspace];
+            resources = [restoredFolder];
+            settings["module.tasks.enabled"] = "true";
+            settings["module.automation.enabled"] = "true";
+            settings["default_ide"] = "cursor";
+            return {
+              workspaces: 1,
+              resources: 1,
+              scripts: 1,
+              timerLogs: 0,
+              tasks: 0,
+              envVars: 0,
+              unrunnableScripts: [],
+              unrunnableCount: 0,
+              unrunnableTypes: [],
+            };
+          }
+          case "get_all_workspace_times":
+            return restored ? { "ws-restored": 0 } : { "ws-1": 0 };
+          case "get_workspace_time":
+            return 0;
+          case "get_resources":
+            return resources;
+          case "get_tasks":
+            return [];
+          case "get_scripts":
+            if (args?.workspaceId === "ws-restored") {
+              return [
+                {
+                  id: "s-restored",
+                  workspaceId: "ws-restored",
+                  title: "Deploy API",
+                  scriptType: "python",
+                  scriptContent: "print('deploy')",
+                  sortOrder: 0,
+                  createdAt: "2026-12-02T00:00:00Z",
+                },
+              ];
+            }
+            return [];
+          default:
+            throw new Error(`Unexpected Tauri command: ${cmd}`);
+        }
+      }
+    );
+
+    const { container } = render(<App />);
+
+    // Confirm initial calm defaults (Automation OFF).
+    await screen.findByText("Notes Folder");
+
+    // Navigate to Settings → Data and restore a Personal Backup.
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toBeEnabled();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Data" }));
+
+    const backupPayload = JSON.stringify({
+      version: 2,
+      exportedAt: "2026-12-01 00:00:00",
+      workspaces: [],
+      resources: [],
+      automationScripts: [],
+      timerLogs: [],
+    });
+    const file = new File([backupPayload], "v07_backup.json", {
+      type: "application/json",
+    });
+    Object.defineProperty(file, "text", {
+      value: () => Promise.resolve(backupPayload),
+    });
+
+    const fileInput = container.querySelector(
+      'input[type="file"][accept=".json,application/json"]'
+    ) as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await screen.findByText("Replace all data?");
+    fireEvent.click(screen.getByRole("button", { name: "Replace everything" }));
+
+    // Wait for the restored workspace list to finish reloading while staying in Settings.
+    const sidebar = screen.getByRole("complementary");
+    await within(sidebar).findByText("Restored Dev");
+
+    // Without closing Settings first, switch directly to the Modules tab:
+    // MainShell must have re-hydrated module state so Automation is already ON.
+    fireEvent.click(screen.getByRole("button", { name: "Modules" }));
+    const automationSwitch = await screen.findByRole("switch", {
+      name: "Automation & Developer Tools",
+    });
+    await waitFor(() => {
+      expect(automationSwitch).toHaveAttribute("aria-checked", "true");
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText("Default IDE Command")).toHaveValue("cursor");
+    });
+
+    // Click the restored workspace in the sidebar and confirm Automation UI is active.
+    fireEvent.click(within(sidebar).getByText("Restored Dev"));
+    const restoredRow = (await screen.findByText("Backend Repo")).closest("li")!;
+    expect(
+      within(restoredRow).getByRole("button", { name: /Open in custom IDE/i })
+    ).toBeEnabled();
+    expect(await screen.findByText("Deploy API")).toBeInTheDocument();
+  });
 });

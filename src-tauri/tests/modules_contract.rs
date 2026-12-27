@@ -1,14 +1,20 @@
-//! Contract tests for the backend modular workspace engine (`orion_lib::modules`)
-//! and database startup module-default initialization (`db::open_at_path`).
+//! Contract tests for the backend modular workspace engine (`orion_lib::modules`),
+//! database startup module-default initialization (`db::open_at_path`), and
+//! Personal Backup export/restore module handling (`commands::export_all_data_from_conn`
+//! / `commands::import_data_into_conn`).
 
 use std::path::PathBuf;
 
-use orion_lib::db;
+use orion_lib::ai::{embedding_to_blob, EMBEDDING_DIM};
+use orion_lib::commands::{export_all_data_from_conn, import_data_into_conn};
+use orion_lib::crypto;
+use orion_lib::db::{self, SCHEMA_VERSION};
 use orion_lib::modules::{
     enabled_modules, ensure_module_defaults, has_automation_data, is_module_enabled,
     EnabledModules, ModuleId, AUTOMATION_MODULE_KEY, TASKS_MODULE_KEY,
 };
 use rusqlite::{params, Connection};
+use serde_json::{json, Value};
 
 struct TempDbDir(PathBuf);
 
@@ -278,4 +284,666 @@ fn unset_and_malformed_setting_values_fall_back_safely_to_module_defaults() {
     .unwrap();
     assert!(!is_module_enabled(&conn, ModuleId::Tasks));
     assert!(is_module_enabled(&conn, ModuleId::Automation));
+}
+
+const LEGACY_V0_SCHEMA_FOR_MODULES: &str = "
+    CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        color TEXT,
+        icon TEXT,
+        sort_order INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE resources (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        type TEXT NOT NULL CHECK(type IN ('link', 'folder')),
+        title TEXT NOT NULL,
+        target_path TEXT NOT NULL,
+        preferred_app TEXT DEFAULT 'default',
+        profile_name TEXT,
+        sort_order INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+    CREATE INDEX idx_resources_workspace ON resources(workspace_id);
+    CREATE TABLE automation_scripts (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT,
+        title TEXT NOT NULL,
+        script_type TEXT NOT NULL CHECK(script_type IN
+            ('powershell', 'cmd', 'python', 'node', 'wsl_bash')),
+        script_content TEXT NOT NULL,
+        sort_order INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+    CREATE TABLE timer_logs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        duration_seconds INTEGER NOT NULL,
+        session_type TEXT DEFAULT 'stopwatch' CHECK(session_type IN ('stopwatch', 'pomodoro')),
+        started_at DATETIME NOT NULL,
+        ended_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+    CREATE TABLE app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        is_completed INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+    CREATE TABLE workspace_env_vars (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        env_key TEXT NOT NULL,
+        env_value TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX idx_env_vars_workspace_key
+        ON workspace_env_vars(workspace_id, env_key);
+";
+
+fn create_legacy_schema_db_at(path: &std::path::Path, version: i64, with_dev_data: bool) {
+    // Ensure sqlite-vec is registered before opening a raw connection that may create vec_items.
+    let _ = db::open_in_memory_raw().expect("vector extension registration must succeed");
+    let conn = Connection::open(path).expect("raw legacy db must open");
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+
+    if version < 3 {
+        conn.execute_batch(LEGACY_V0_SCHEMA_FOR_MODULES).unwrap();
+        if version >= 1 {
+            conn.execute_batch(
+                "ALTER TABLE workspaces ADD COLUMN timer_reset_at INTEGER DEFAULT 0;",
+            )
+            .unwrap();
+        }
+        if version >= 2 {
+            conn.execute_batch(&format!(
+                "CREATE VIRTUAL TABLE vec_items USING vec0(
+                    item_id TEXT PRIMARY KEY,
+                    item_type TEXT,
+                    embedding float[{EMBEDDING_DIM}]
+                );"
+            ))
+            .unwrap();
+        }
+        conn.pragma_update(None, "user_version", version).unwrap();
+    } else {
+        db::init_schema(&conn).unwrap();
+    }
+
+    conn.execute(
+        "INSERT INTO workspaces (id, name, color) VALUES ('w1', 'Main', '#38bdf8')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path)
+         VALUES ('r1', 'w1', 'link', 'Docs', 'https://example.com')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, workspace_id, title) VALUES ('k1', 'w1', 'Plan')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO timer_logs (id, workspace_id, duration_seconds, session_type, started_at)
+         VALUES ('t1', 'w1', 600, 'stopwatch', '2026-01-01 09:00:00')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES ('theme', 'ember')",
+        [],
+    )
+    .unwrap();
+
+    if with_dev_data {
+        conn.execute(
+            "INSERT INTO automation_scripts (id, workspace_id, title, script_type, script_content)
+             VALUES ('s1', 'w1', 'Deploy', 'python', 'print(1)')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
+             VALUES ('e1', 'w1', 'API_TOKEN', 'secret')",
+            [],
+        )
+        .unwrap();
+    }
+
+    if version >= 2 {
+        let vec = vec![0.2f32; EMBEDDING_DIM];
+        conn.execute(
+            "INSERT INTO vec_items (item_id, item_type, embedding) VALUES ('w1', 'workspace', ?1)",
+            params![embedding_to_blob(&vec)],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn opening_v0_to_v3_on_disk_databases_migrates_and_initializes_module_defaults() {
+    for version in 0..=3 {
+        for with_dev_data in [false, true] {
+            let dir = TempDbDir::new(&format!("orion-migrate-v{version}-dev-{with_dev_data}"));
+            let path = dir.db_path();
+            create_legacy_schema_db_at(&path, version, with_dev_data);
+
+            let conn = db::open_at_path(&path).unwrap_or_else(|e| {
+                panic!("opening schema v{version} (dev={with_dev_data}) failed: {e}")
+            });
+
+            let current_version: i64 = conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(current_version, SCHEMA_VERSION);
+
+            // Existing user data survives migration intact.
+            assert_eq!(read_setting(&conn, "theme").as_deref(), Some("ember"));
+            let ws_name: String = conn
+                .query_row("SELECT name FROM workspaces WHERE id = 'w1'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(ws_name, "Main");
+
+            // Module defaults reflect presence/absence of legacy developer data.
+            assert_eq!(read_setting(&conn, TASKS_MODULE_KEY).as_deref(), Some("true"));
+            assert_eq!(
+                read_setting(&conn, AUTOMATION_MODULE_KEY).as_deref(),
+                Some(if with_dev_data { "true" } else { "false" })
+            );
+            assert_eq!(is_module_enabled(&conn, ModuleId::Automation), with_dev_data);
+            assert!(is_module_enabled(&conn, ModuleId::Tasks));
+        }
+    }
+}
+
+#[test]
+fn personal_backup_export_captures_all_tables_and_module_settings_when_modules_are_off() {
+    let dir = TempDbDir::new("orion-backup-export-modules-off");
+    let conn = db::open_at_path(&dir.db_path()).unwrap();
+
+    conn.execute(
+        "INSERT INTO workspaces (id, name, color) VALUES ('w1', 'Full Backup', '#6366f1')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO resources (id, workspace_id, type, title, target_path)
+         VALUES ('r1', 'w1', 'link', 'Home', 'https://example.com')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO automation_scripts (id, workspace_id, title, script_type, script_content)
+         VALUES
+             ('s1', 'w1', 'Build', 'python', 'print(1)'),
+             ('s2', NULL, 'Global Clean', 'node', 'console.log(1)')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO timer_logs (id, workspace_id, duration_seconds, session_type, started_at)
+         VALUES ('t1', 'w1', 1500, 'pomodoro', '2026-01-01 09:00:00')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, workspace_id, title, is_completed)
+         VALUES ('k1', 'w1', 'Hidden Task', 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
+         VALUES ('e1', 'w1', 'DEPLOY_SECRET', 'super-secret-value')",
+        [],
+    )
+    .unwrap();
+    // Explicitly disable both optional modules while retaining developer settings.
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES
+            (?1, 'false'),
+            (?2, 'false'),
+            ('theme', 'almanac'),
+            ('default_ide', 'cursor'),
+            ('python_path', '/opt/venv/bin/python3'),
+            ('node_path', '/opt/node/bin/node')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![TASKS_MODULE_KEY, AUTOMATION_MODULE_KEY],
+    )
+    .unwrap();
+
+    let plain = export_all_data_from_conn(&conn, None).expect("plaintext export must succeed");
+    let parsed: Value = serde_json::from_str(&plain).unwrap();
+    assert_eq!(parsed["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["resources"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["automationScripts"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed["timerLogs"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["workspaceEnvVars"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["appSettings"][TASKS_MODULE_KEY], "false");
+    assert_eq!(parsed["appSettings"][AUTOMATION_MODULE_KEY], "false");
+    assert_eq!(parsed["appSettings"]["theme"], "almanac");
+    assert_eq!(parsed["appSettings"]["default_ide"], "cursor");
+    assert_eq!(parsed["appSettings"]["python_path"], "/opt/venv/bin/python3");
+    assert_eq!(parsed["appSettings"]["node_path"], "/opt/node/bin/node");
+
+    // Encrypted export also captures appSettings without leaking plaintext.
+    let sealed =
+        export_all_data_from_conn(&conn, Some("backup-passphrase")).expect("encrypted export must succeed");
+    assert!(!sealed.contains("super-secret-value"));
+    assert!(!sealed.contains("module.automation.enabled"));
+    let opened = crypto::decrypt_backup(&sealed, "backup-passphrase").unwrap();
+    let opened_json: Value = serde_json::from_str(&opened).unwrap();
+    assert_eq!(opened_json["appSettings"][TASKS_MODULE_KEY], "false");
+    assert_eq!(opened_json["appSettings"][AUTOMATION_MODULE_KEY], "false");
+}
+
+#[test]
+fn restoring_v07_backup_with_developer_data_auto_enables_automation() {
+    let base_ws = json!([
+        {
+            "id": "w1",
+            "name": "Dev Hub",
+            "color": "#38bdf8",
+            "icon": null,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01 00:00:00",
+            "timerResetAt": 0
+        }
+    ]);
+
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "workspace_script",
+            json!({
+                "version": 2,
+                "exportedAt": "2026-01-01 00:00:00",
+                "workspaces": base_ws,
+                "resources": [],
+                "automationScripts": [{
+                    "id": "s1",
+                    "workspaceId": "w1",
+                    "title": "Build",
+                    "scriptType": "python",
+                    "scriptContent": "print(1)",
+                    "sortOrder": 0,
+                    "createdAt": "2026-01-01 00:00:00"
+                }],
+                "timerLogs": [],
+                "tasks": [],
+                "workspaceEnvVars": []
+            }),
+        ),
+        (
+            "global_script",
+            json!({
+                "version": 2,
+                "exportedAt": "2026-01-01 00:00:00",
+                "workspaces": base_ws,
+                "resources": [],
+                "automationScripts": [{
+                    "id": "s-global",
+                    "workspaceId": null,
+                    "title": "Global Helper",
+                    "scriptType": "node",
+                    "scriptContent": "console.log(1)",
+                    "sortOrder": 0,
+                    "createdAt": "2026-01-01 00:00:00"
+                }],
+                "timerLogs": [],
+                "tasks": [],
+                "workspaceEnvVars": []
+            }),
+        ),
+        (
+            "env_var",
+            json!({
+                "version": 2,
+                "exportedAt": "2026-01-01 00:00:00",
+                "workspaces": base_ws,
+                "resources": [],
+                "automationScripts": [],
+                "timerLogs": [],
+                "tasks": [],
+                "workspaceEnvVars": [{
+                    "id": "e1",
+                    "workspaceId": "w1",
+                    "envKey": "API_TOKEN",
+                    "envValue": "secret"
+                }]
+            }),
+        ),
+        (
+            "custom_default_ide",
+            json!({
+                "version": 2,
+                "exportedAt": "2026-01-01 00:00:00",
+                "workspaces": base_ws,
+                "resources": [],
+                "automationScripts": [],
+                "timerLogs": [],
+                "tasks": [],
+                "workspaceEnvVars": [],
+                "appSettings": {
+                    "default_ide": "cursor"
+                }
+            }),
+        ),
+        (
+            "custom_python_path",
+            json!({
+                "version": 2,
+                "exportedAt": "2026-01-01 00:00:00",
+                "workspaces": base_ws,
+                "resources": [],
+                "automationScripts": [],
+                "timerLogs": [],
+                "tasks": [],
+                "workspaceEnvVars": [],
+                "appSettings": {
+                    "python_path": "/opt/venv/bin/python3"
+                }
+            }),
+        ),
+        (
+            "custom_node_path",
+            json!({
+                "version": 2,
+                "exportedAt": "2026-01-01 00:00:00",
+                "workspaces": base_ws,
+                "resources": [],
+                "automationScripts": [],
+                "timerLogs": [],
+                "tasks": [],
+                "workspaceEnvVars": [],
+                "appSettings": {
+                    "node_path": "C:\\tools\\node.exe"
+                }
+            }),
+        ),
+    ];
+
+    for (label, backup_json) in cases {
+        let dir = TempDbDir::new(&format!("orion-restore-v07-{label}"));
+        let mut dst = db::open_at_path(&dir.db_path()).unwrap();
+        // Fresh v0.8 DB starts with Automation OFF.
+        assert_eq!(
+            read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
+            Some("false")
+        );
+
+        let payload_str = backup_json.to_string();
+        import_data_into_conn(&mut dst, payload_str.clone(), None)
+            .unwrap_or_else(|e| panic!("restoring v0.7 backup ({label}) failed: {e}"));
+
+        assert_eq!(
+            read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
+            Some("true"),
+            "v0.7 backup restore ({label}) must auto-enable Automation"
+        );
+        assert_eq!(
+            read_setting(&dst, TASKS_MODULE_KEY).as_deref(),
+            Some("true"),
+            "v0.7 backup restore ({label}) must default Tasks ON"
+        );
+        assert!(is_module_enabled(&dst, ModuleId::Automation));
+
+        // Verify encrypted v0.7 restore produces the same auto-detection result
+        // (run once to avoid 6x redundant Argon2id KDF derivations in debug tests).
+        if label == "workspace_script" {
+            let dir_enc = TempDbDir::new(&format!("orion-restore-v07-enc-{label}"));
+            let mut dst_enc = db::open_at_path(&dir_enc.db_path()).unwrap();
+            let sealed = crypto::encrypt_backup(&payload_str, "v07-pass").unwrap();
+            import_data_into_conn(&mut dst_enc, sealed, Some("v07-pass")).unwrap();
+            assert_eq!(
+                read_setting(&dst_enc, AUTOMATION_MODULE_KEY).as_deref(),
+                Some("true"),
+                "encrypted v0.7 backup restore ({label}) must auto-enable Automation"
+            );
+        }
+    }
+}
+
+#[test]
+fn restoring_v07_backup_without_developer_data_sets_automation_off() {
+    let dir = TempDbDir::new("orion-restore-v07-calm");
+    let mut dst = db::open_at_path(&dir.db_path()).unwrap();
+
+    // Seed target DB with Automation previously enabled and custom IDE set.
+    dst.execute(
+        "INSERT INTO app_settings (key, value) VALUES
+            (?1, 'true'),
+            (?2, 'false'),
+            ('default_ide', 'cursor')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![AUTOMATION_MODULE_KEY, TASKS_MODULE_KEY],
+    )
+    .unwrap();
+
+    // Case 1: Calm v0.7 backup omitting appSettings entirely.
+    let calm_v07_no_settings = json!({
+        "version": 2,
+        "exportedAt": "2026-01-01 00:00:00",
+        "workspaces": [{
+            "id": "w1",
+            "name": "Reading",
+            "color": null,
+            "icon": null,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01 00:00:00",
+            "timerResetAt": 0
+        }],
+        "resources": [{
+            "id": "r1",
+            "workspaceId": "w1",
+            "type": "link",
+            "title": "Blog",
+            "targetPath": "https://example.com",
+            "preferredApp": "default",
+            "profileName": null,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01 00:00:00"
+        }],
+        "automationScripts": [],
+        "timerLogs": [],
+        "tasks": [{
+            "id": "k1",
+            "workspaceId": "w1",
+            "title": "Read chapter 1",
+            "isCompleted": false,
+            "createdAt": "2026-01-01 00:00:00"
+        }],
+        "workspaceEnvVars": []
+    })
+    .to_string();
+
+    import_data_into_conn(&mut dst, calm_v07_no_settings, None).unwrap();
+    assert_eq!(
+        read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
+        Some("false")
+    );
+    assert_eq!(
+        read_setting(&dst, TASKS_MODULE_KEY).as_deref(),
+        Some("true")
+    );
+    assert_eq!(read_setting(&dst, "default_ide"), None);
+
+    // Case 2: Calm v0.7 backup with default IDE "code" and blank interpreter paths.
+    let calm_v07_default_settings = json!({
+        "version": 2,
+        "exportedAt": "2026-01-01 00:00:00",
+        "workspaces": [{
+            "id": "w2",
+            "name": "Notes",
+            "color": null,
+            "icon": null,
+            "sortOrder": 0,
+            "createdAt": "2026-01-01 00:00:00",
+            "timerResetAt": 0
+        }],
+        "resources": [],
+        "automationScripts": [],
+        "timerLogs": [],
+        "tasks": [],
+        "workspaceEnvVars": [],
+        "appSettings": {
+            "theme": "ember",
+            "default_ide": "code",
+            "python_path": "  ",
+            "node_path": ""
+        }
+    })
+    .to_string();
+
+    import_data_into_conn(&mut dst, calm_v07_default_settings, None).unwrap();
+    assert_eq!(
+        read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
+        Some("false")
+    );
+    assert_eq!(
+        read_setting(&dst, TASKS_MODULE_KEY).as_deref(),
+        Some("true")
+    );
+    assert_eq!(read_setting(&dst, "theme").as_deref(), Some("ember"));
+}
+
+#[test]
+fn restoring_v08_backup_preserves_explicit_module_toggles_verbatim() {
+    // Source DB 1: Automation and Tasks explicitly OFF even though scripts, env vars, and custom IDE exist.
+    let src_dir = TempDbDir::new("orion-v08-roundtrip-off");
+    let src = db::open_at_path(&src_dir.db_path()).unwrap();
+    src.execute(
+        "INSERT INTO workspaces (id, name) VALUES ('w1', 'Quiet Dev')",
+        [],
+    )
+    .unwrap();
+    src.execute(
+        "INSERT INTO automation_scripts (id, workspace_id, title, script_type, script_content)
+         VALUES ('s1', 'w1', 'Build', 'python', 'print(1)')",
+        [],
+    )
+    .unwrap();
+    src.execute(
+        "INSERT INTO workspace_env_vars (id, workspace_id, env_key, env_value)
+         VALUES ('e1', 'w1', 'TOKEN', 'val')",
+        [],
+    )
+    .unwrap();
+    src.execute(
+        "INSERT INTO tasks (id, workspace_id, title) VALUES ('k1', 'w1', 'Task')",
+        [],
+    )
+    .unwrap();
+    src.execute(
+        "INSERT INTO app_settings (key, value) VALUES
+            (?1, 'false'),
+            (?2, 'false'),
+            ('default_ide', 'cursor'),
+            ('theme', 'nebula')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![TASKS_MODULE_KEY, AUTOMATION_MODULE_KEY],
+    )
+    .unwrap();
+
+    let v08_off_backup = export_all_data_from_conn(&src, None).unwrap();
+
+    // Target DB starts with BOTH modules enabled.
+    let dst_dir = TempDbDir::new("orion-v08-restore-off");
+    let mut dst = db::open_at_path(&dst_dir.db_path()).unwrap();
+    dst.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, 'true'), (?2, 'true')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![TASKS_MODULE_KEY, AUTOMATION_MODULE_KEY],
+    )
+    .unwrap();
+
+    let summary = import_data_into_conn(&mut dst, v08_off_backup, None).unwrap();
+    assert_eq!(summary.scripts, 1);
+    assert_eq!(summary.env_vars, 1);
+    assert_eq!(summary.tasks, 1);
+
+    // Explicit OFF toggles from the v0.8 backup must be preserved verbatim.
+    assert_eq!(
+        read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
+        Some("false")
+    );
+    assert_eq!(
+        read_setting(&dst, TASKS_MODULE_KEY).as_deref(),
+        Some("false")
+    );
+    assert_eq!(read_setting(&dst, "default_ide").as_deref(), Some("cursor"));
+    assert_eq!(read_setting(&dst, "theme").as_deref(), Some("nebula"));
+    assert_eq!(
+        enabled_modules(&dst),
+        EnabledModules {
+            tasks: false,
+            automation: false,
+        }
+    );
+
+    // Source DB 2: Automation explicitly ON even with zero developer data.
+    let src2_dir = TempDbDir::new("orion-v08-roundtrip-on");
+    let src2 = db::open_at_path(&src2_dir.db_path()).unwrap();
+    src2.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, 'true'), (?2, 'true')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![TASKS_MODULE_KEY, AUTOMATION_MODULE_KEY],
+    )
+    .unwrap();
+    let v08_on_backup = export_all_data_from_conn(&src2, Some("pw")).unwrap();
+
+    import_data_into_conn(&mut dst, v08_on_backup, Some("pw")).unwrap();
+    assert_eq!(
+        read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        read_setting(&dst, TASKS_MODULE_KEY).as_deref(),
+        Some("true")
+    );
+}
+
+#[test]
+fn failed_backup_restore_leaves_existing_module_settings_untouched() {
+    let dir = TempDbDir::new("orion-restore-fail-preserves-modules");
+    let mut dst = db::open_at_path(&dir.db_path()).unwrap();
+    dst.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, 'false'), (?2, 'true')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![TASKS_MODULE_KEY, AUTOMATION_MODULE_KEY],
+    )
+    .unwrap();
+
+    let sealed = crypto::encrypt_backup(
+        r#"{"version":2,"exportedAt":"2026-01-01","workspaces":[],"resources":[],"automationScripts":[],"timerLogs":[]}"#,
+        "real-password",
+    )
+    .unwrap();
+
+    assert!(import_data_into_conn(&mut dst, sealed, Some("wrong-password")).is_err());
+    assert!(import_data_into_conn(&mut dst, "{not-json".to_string(), None).is_err());
+
+    assert_eq!(
+        read_setting(&dst, TASKS_MODULE_KEY).as_deref(),
+        Some("false")
+    );
+    assert_eq!(
+        read_setting(&dst, AUTOMATION_MODULE_KEY).as_deref(),
+        Some("true")
+    );
 }

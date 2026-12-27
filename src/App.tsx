@@ -435,10 +435,8 @@ function MainShell() {
     setActiveId(null);
     setSettingsOpen(true);
     loadWorkspaces();
-    // COMPROMISE(038): Reloading module state after Personal Backup restore
-    // alongside backend ensure_module_defaults is completed in
-    // issues/040-v07-upgrade-and-backup-restore-module-detection.md.
-  }, [loadWorkspaces]);
+    loadSettings();
+  }, [loadWorkspaces, loadSettings]);
 
   const handlePackImported = useCallback(
     (firstWorkspaceId: string | null) => {
