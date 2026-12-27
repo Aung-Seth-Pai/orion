@@ -2,9 +2,10 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Resource, Workspace } from "../../types";
 
-const { invokeMock, listenMock, getVersionMock } = vi.hoisted(() => ({
+const { invokeMock, listenMock, emitMock, getVersionMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   listenMock: vi.fn(),
+  emitMock: vi.fn(),
   getVersionMock: vi.fn(),
 }));
 
@@ -18,6 +19,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: listenMock,
+  emit: emitMock,
 }));
 
 vi.mock("@tauri-apps/api/app", () => ({
@@ -63,6 +65,7 @@ const FOLDER: Resource = {
 beforeEach(() => {
   vi.clearAllMocks();
   listenMock.mockResolvedValue(() => {});
+  emitMock.mockResolvedValue(undefined);
   getVersionMock.mockResolvedValue("0.8.0");
 });
 
@@ -163,11 +166,19 @@ describe("App end-to-end Settings → Modules to Workspace UI flow", () => {
     await waitFor(() => {
       expect(settings["module.automation.enabled"]).toBe("true");
     });
+    expect(emitMock).toHaveBeenCalledWith("orion-modules-changed", {
+      tasks: true,
+      automation: true,
+    });
     expect(await screen.findByLabelText("Default IDE Command")).toBeEnabled();
 
     fireEvent.click(tasksSwitch);
     await waitFor(() => {
       expect(settings["module.tasks.enabled"]).toBe("false");
+    });
+    expect(emitMock).toHaveBeenCalledWith("orion-modules-changed", {
+      tasks: false,
+      automation: true,
     });
 
     // Return to workspace: Automation & Scripts appear, folder IDE/Terminal buttons appear, Tasks hidden.
@@ -328,6 +339,10 @@ describe("App end-to-end Settings → Modules to Workspace UI flow", () => {
     });
     await waitFor(() => {
       expect(automationSwitch).toHaveAttribute("aria-checked", "true");
+    });
+    expect(emitMock).toHaveBeenCalledWith("orion-modules-changed", {
+      tasks: true,
+      automation: true,
     });
     await waitFor(() => {
       expect(screen.getByLabelText("Default IDE Command")).toHaveValue("cursor");

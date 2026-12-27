@@ -98,29 +98,32 @@ function MainShell() {
   // Pulls app_settings from SQLite so pomodoro_minutes stays in sync with
   // what SettingsView persisted. Runs on mount, and again whenever the user
   // closes the settings view.
-  const loadSettings = useCallback(() => {
-    getSettings()
-      .then((s) => {
-        const parsed = Number.parseInt(s["pomodoro_minutes"] ?? "", 10);
-        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 180) {
-          setPomodoroMinutes(parsed);
-        }
+  const loadSettings = useCallback(
+    (broadcastModules = false) => {
+      getSettings()
+        .then((s) => {
+          const parsed = Number.parseInt(s["pomodoro_minutes"] ?? "", 10);
+          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 180) {
+            setPomodoroMinutes(parsed);
+          }
 
-        // The theme was already painted from the localStorage cache before
-        // React mounted. This reconciles it with the stored value, which
-        // matters after importing a backup made on another machine. An absent
-        // or unrecognised value leaves the cached theme alone rather than
-        // yanking the user back to the default.
-        const storedTheme = s[THEME_SETTING_KEY];
-        if (isThemeId(storedTheme)) applyTheme(storedTheme);
+          // The theme was already painted from the localStorage cache before
+          // React mounted. This reconciles it with the stored value, which
+          // matters after importing a backup made on another machine. An absent
+          // or unrecognised value leaves the cached theme alone rather than
+          // yanking the user back to the default.
+          const storedTheme = s[THEME_SETTING_KEY];
+          if (isThemeId(storedTheme)) applyTheme(storedTheme);
 
-        setDefaultBrowser(
-          normalizeDefaultBrowser(s[DEFAULT_BROWSER_SETTING_KEY])
-        );
-        hydrateFromSettings(s);
-      })
-      .catch(() => {});
-  }, [hydrateFromSettings]);
+          setDefaultBrowser(
+            normalizeDefaultBrowser(s[DEFAULT_BROWSER_SETTING_KEY])
+          );
+          hydrateFromSettings(s, { broadcast: broadcastModules });
+        })
+        .catch(() => {});
+    },
+    [hydrateFromSettings]
+  );
 
   useEffect(() => {
     if (!settingsOpen) loadSettings();
@@ -435,7 +438,7 @@ function MainShell() {
     setActiveId(null);
     setSettingsOpen(true);
     loadWorkspaces();
-    loadSettings();
+    loadSettings(true);
   }, [loadWorkspaces, loadSettings]);
 
   const handlePackImported = useCallback(
