@@ -47,6 +47,7 @@ import {
   platform,
 } from "../utils/platform";
 import { displayTarget, isUnlinkedResource, unlinkedReason } from "../utils/paths";
+import { DEFAULT_MODULE_STATE, type ModuleState } from "../utils/modules";
 import ResourceSuggestions from "./ResourceSuggestions";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Code, Terminal } from "lucide-react";
@@ -97,6 +98,8 @@ interface ResourcesPanelProps {
   defaultBrowser?: string;
   /** Opens the Share Export dialog pre-selected to this workspace. */
   onShareWorkspace?: (workspaceId: string) => void;
+  /** Enabled optional workspace modules controlling Tasks and Automation surfaces. */
+  enabledModules?: ModuleState;
 }
 
 export default function ResourcesPanel({
@@ -106,6 +109,7 @@ export default function ResourcesPanel({
   onJumpToWorkspace,
   defaultBrowser = "system",
   onShareWorkspace,
+  enabledModules = DEFAULT_MODULE_STATE,
 }: ResourcesPanelProps) {
   const effectiveGlobalBrowser = normalizeDefaultBrowser(defaultBrowser);
   const [resources, setResources] = useState<Resource[]>([]);
@@ -700,24 +704,28 @@ export default function ResourcesPanel({
 
                 {res.type === "folder" ? (
                   <div className="m-2 mt-0 flex items-center gap-1.5">
-                    <button
-                      onClick={() => void handleLaunch(res.id, "ide")}
-                      disabled={launchingId === res.id || unlinked}
-                      aria-label="Open in custom IDE"
-                      title={unlinkedTip ?? "Open in custom IDE"}
-                      className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-info-ink/60 enabled:hover:text-info-ink disabled:opacity-50 cursor-default"
-                    >
-                      <Code size={13} />
-                    </button>
-                    <button
-                      onClick={() => void handleLaunch(res.id, "terminal")}
-                      disabled={launchingId === res.id || unlinked}
-                      aria-label={`Open in ${platform().terminalLabel}`}
-                      title={unlinkedTip ?? `Open in ${platform().terminalLabel}`}
-                      className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-positive/60 enabled:hover:text-positive-ink disabled:opacity-50 cursor-default"
-                    >
-                      <Terminal size={13} />
-                    </button>
+                    {enabledModules.automation && (
+                      <>
+                        <button
+                          onClick={() => void handleLaunch(res.id, "ide")}
+                          disabled={launchingId === res.id || unlinked}
+                          aria-label="Open in custom IDE"
+                          title={unlinkedTip ?? "Open in custom IDE"}
+                          className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-info-ink/60 enabled:hover:text-info-ink disabled:opacity-50 cursor-default"
+                        >
+                          <Code size={13} />
+                        </button>
+                        <button
+                          onClick={() => void handleLaunch(res.id, "terminal")}
+                          disabled={launchingId === res.id || unlinked}
+                          aria-label={`Open in ${platform().terminalLabel}`}
+                          title={unlinkedTip ?? `Open in ${platform().terminalLabel}`}
+                          className="flex size-7 shrink-0 items-center justify-center rounded border border-rule-strong text-ink-muted transition-colors enabled:hover:border-positive/60 enabled:hover:text-positive-ink disabled:opacity-50 cursor-default"
+                        >
+                          <Terminal size={13} />
+                        </button>
+                      </>
+                    )}
                     <button
                       onClick={() => void handleLaunch(res.id)}
                       disabled={launchingId === res.id || unlinked}
@@ -753,13 +761,19 @@ export default function ResourcesPanel({
           </ul>
         )}
 
-        <div className="my-5 border-t border-rule/80" />
+        {enabledModules.tasks && (
+          <>
+            <div className="my-5 border-t border-rule/80" />
+            <TasksSection workspace={workspace} onError={onError} />
+          </>
+        )}
 
-        <TasksSection workspace={workspace} onError={onError} />
-
-        <div className="my-5 border-t border-rule/80" />
-
-        <ScriptsSection workspace={workspace} onError={onError} />
+        {enabledModules.automation && (
+          <>
+            <div className="my-5 border-t border-rule/80" />
+            <ScriptsSection workspace={workspace} onError={onError} />
+          </>
+        )}
       </div>
     </section>
   );

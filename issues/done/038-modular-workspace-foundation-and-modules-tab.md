@@ -17,15 +17,15 @@ See the PRD's **Solution**, **Implementation Decisions (Module Architecture & Re
 
 ## Acceptance criteria
 
-- [ ] On a fresh database, `module.tasks.enabled` defaults to `"true"` and `module.automation.enabled` defaults to `"false"`; workspace shows Resources, Focus Timer, and Tasks, omits Scripts/EnvVars and folder IDE/Terminal buttons, and shows no onboarding banners or popups.
-- [ ] Opening an existing v0.7 database with any workspace script, global script, env var, custom Python/Node path, or non-default IDE command auto-enables `module.automation.enabled = "true"`; an empty/default v0.7 database sets it to `"false"`; explicit `"true"`/`"false"` values are never overwritten on subsequent startups.
-- [ ] Settings displays four tabs (`General`, `Modules`, `AI Search`, `Data`), and `Modules` renders toggle cards for `Tasks` and `Automation & Developer Tools`.
-- [ ] Toggling a module in `Settings → Modules` persists via `app_settings`, immediately updates the workspace UI when returning to a workspace, rolls back and surfaces an error banner if persistence fails, and never deletes underlying SQLite data.
-- [ ] Turning `Automation & Developer Tools` OFF hides ScriptsSection, its divider, and folder IDE/Terminal buttons (leaving a clean `Open` button); turning it back ON restores everything with existing data intact.
-- [ ] Turning `Tasks` OFF hides TasksSection and its divider; turning it back ON restores existing tasks intact.
-- [ ] Rust unit/contract tests cover the backend module engine and DB startup initialization; Vitest tests cover the frontend module registry, `Modules` tab toggle & rollback, and `ResourcesPanel` dynamic visibility.
-- [ ] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(038)` in the code wherever it lives in code.
+- [x] On a fresh database, `module.tasks.enabled` defaults to `"true"` and `module.automation.enabled` defaults to `"false"`; workspace shows Resources, Focus Timer, and Tasks, omits Scripts/EnvVars and folder IDE/Terminal buttons, and shows no onboarding banners or popups.
+- [x] Opening an existing v0.7 database with any workspace script, global script, env var, custom Python/Node path, or non-default IDE command auto-enables `module.automation.enabled = "true"`; an empty/default v0.7 database sets it to `"false"`; explicit `"true"`/`"false"` values are never overwritten on subsequent startups.
+- [x] Settings displays four tabs (`General`, `Modules`, `AI Search`, `Data`), and `Modules` renders toggle cards for `Tasks` and `Automation & Developer Tools`.
+- [x] Toggling a module in `Settings → Modules` persists via `app_settings`, immediately updates the workspace UI when returning to a workspace, rolls back and surfaces an error banner if persistence fails, and never deletes underlying SQLite data.
+- [x] Turning `Automation & Developer Tools` OFF hides ScriptsSection, its divider, and folder IDE/Terminal buttons (leaving a clean `Open` button); turning it back ON restores everything with existing data intact.
+- [x] Turning `Tasks` OFF hides TasksSection and its divider; turning it back ON restores existing tasks intact.
+- [x] Rust unit/contract tests cover the backend module engine and DB startup initialization; Vitest tests cover the frontend module registry, `Modules` tab toggle & rollback, and `ResourcesPanel` dynamic visibility.
+- [x] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(038)` in the code wherever it lives in code.
 
 ## Compromises allowed
 

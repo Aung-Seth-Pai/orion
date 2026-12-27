@@ -780,6 +780,9 @@ fn replace_database_with_backup(
         insert_env_var(&tx, env_var)?;
     }
 
+    // COMPROMISE(038): Full Personal Backup restore does not yet invoke
+    // `crate::modules::ensure_module_defaults` after replacing DB tables;
+    // resolved in issues/040-v07-upgrade-and-backup-restore-module-detection.md.
     // If any insert above failed, dropping `tx` rolls everything back.
     tx.commit()
         .map_err(|e| format!("failed to commit import: {e}"))?;

@@ -35,6 +35,7 @@ import {
   DEFAULT_BROWSER_SETTING_KEY,
   normalizeDefaultBrowser,
 } from "./utils/platform";
+import { useModules } from "./utils/modules";
 import type {
   BrowserFallbackPayload,
   SessionType,
@@ -71,6 +72,12 @@ function MainShell() {
   );
   const [pomodoroMinutes, setPomodoroMinutes] = useState(25);
   const [defaultBrowser, setDefaultBrowser] = useState<string>("system");
+  const {
+    modules,
+    loaded: modulesLoaded,
+    setModuleEnabled,
+    hydrateFromSettings,
+  } = useModules({ hydrateOnMount: false, onError: setError });
   const [toast, setToast] = useState<{
     id: number;
     message: string;
@@ -110,9 +117,10 @@ function MainShell() {
         setDefaultBrowser(
           normalizeDefaultBrowser(s[DEFAULT_BROWSER_SETTING_KEY])
         );
+        hydrateFromSettings(s);
       })
       .catch(() => {});
-  }, []);
+  }, [hydrateFromSettings]);
 
   useEffect(() => {
     if (!settingsOpen) loadSettings();
@@ -427,6 +435,9 @@ function MainShell() {
     setActiveId(null);
     setSettingsOpen(true);
     loadWorkspaces();
+    // COMPROMISE(038): Reloading module state after Personal Backup restore
+    // alongside backend ensure_module_defaults is completed in
+    // issues/040-v07-upgrade-and-backup-restore-module-detection.md.
   }, [loadWorkspaces]);
 
   const handlePackImported = useCallback(
@@ -491,6 +502,9 @@ function MainShell() {
               onDataReplaced={handleDataReplaced}
               onPackImported={handlePackImported}
               workspaces={workspaces}
+              modules={modules}
+              modulesLoaded={modulesLoaded}
+              onToggleModule={setModuleEnabled}
             />
           ) : active ? (
             // Keyed on the workspace so the settle replays on every switch --
@@ -506,6 +520,7 @@ function MainShell() {
                 timer={timer}
                 onJumpToWorkspace={handleSelect}
                 defaultBrowser={defaultBrowser}
+                enabledModules={modules}
                 onShareWorkspace={(id) => {
                   setError(null);
                   setShareWorkspaceId(id);
@@ -536,6 +551,9 @@ function MainShell() {
         </div>
       </main>
 
+      {/* COMPROMISE(038): ShareExportDialog does not yet hide/force-off
+          disabled modules; resolved in
+          issues/041-module-aware-share-export-safe-pack-import-and-fixtures.md. */}
       {shareWorkspaceId && (
         <ShareExportDialog
           workspaces={workspaces}
