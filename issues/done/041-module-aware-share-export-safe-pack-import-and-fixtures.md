@@ -25,14 +25,14 @@ See the PRD's **Implementation Decisions (Database, Backups & `.orionpack` Compa
 
 ## Acceptance criteria
 
-- [ ] `ShareExportDialog` hides `Scripts` and `Environment variable keys` when Automation is OFF, hides `Tasks` when Tasks is OFF, omits the `Include` section entirely when both are OFF, forces disabled flags to `false`, and skips `scanPackExport` when Automation is OFF.
-- [ ] When both modules are ON, `ShareExportDialog` behaves identically to v0.7 (all three checkboxes + script secret-scan warnings).
-- [ ] Rust `import_workspace_pack` hard-skips scripts and env var keys when Automation is OFF and hard-skips tasks when Tasks is OFF (zero rows written to SQLite for disabled modules), reporting skipped counts/reasons in the summary.
-- [ ] `ImportPackDialog` displays a calm informational notice when a pack contains items for a disabled module (pointing to `Settings → Modules` to enable and re-import, with no inline enable toggle) and shows accurate skipped counts in the post-import summary.
-- [ ] A committed frozen v0.7 `.orionpack` fixture previews and imports cleanly in v0.8, and a `packVersion: 1` pack with unknown future top-level module fields deserializes and imports cleanly in v0.8.
-- [ ] Rust contract tests and Vitest tests (`ShareExportDialog`, `ImportPackDialog`) cover all new behaviors.
-- [ ] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(041)` in the code wherever it lives in code.
+- [x] `ShareExportDialog` hides `Scripts` and `Environment variable keys` when Automation is OFF, hides `Tasks` when Tasks is OFF, omits the `Include` section entirely when both are OFF, forces disabled flags to `false`, and skips `scanPackExport` when Automation is OFF.
+- [x] When both modules are ON, `ShareExportDialog` behaves identically to v0.7 (all three checkboxes + script secret-scan warnings).
+- [x] Rust `import_workspace_pack` hard-skips scripts and env var keys when Automation is OFF and hard-skips tasks when Tasks is OFF (zero rows written to SQLite for disabled modules), reporting skipped counts/reasons in the summary.
+- [x] `ImportPackDialog` displays a calm informational notice when a pack contains items for a disabled module (pointing to `Settings → Modules` to enable and re-import, with no inline enable toggle) and shows accurate skipped counts in the post-import summary.
+- [x] A committed frozen v0.7 `.orionpack` fixture previews and imports cleanly in v0.8, and a `packVersion: 1` pack with unknown future top-level module fields deserializes and imports cleanly in v0.8.
+- [x] Rust contract tests and Vitest tests (`ShareExportDialog`, `ImportPackDialog`) cover all new behaviors.
+- [x] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(041)` in the code wherever it lives in code.
 
 ## Compromises allowed
 
@@ -42,7 +42,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] Share Export dialog and `.orionpack` import planner do not yet hide or hard-skip disabled modules → Share Export hides/forces-off disabled modules, Rust import hard-skips disabled modules with UI notice, and v0.7/forward-compat fixtures are pinned (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
+- [x] [skipped] Share Export dialog and `.orionpack` import planner do not yet hide or hard-skip disabled modules → Share Export hides/forces-off disabled modules, Rust import hard-skips disabled modules with UI notice, and v0.7/forward-compat fixtures are pinned (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

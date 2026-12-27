@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::commands::normalize_target_path;
 use crate::models::BackupPayload;
+use crate::modules::EnabledModules;
 use crate::pack_codec::WorkspacePack;
 use crate::path_portability;
 use crate::platform;
@@ -801,11 +802,33 @@ fn next_copy_name(base_name: &str, known_names: &HashSet<String>) -> String {
 }
 
 /// Purely computes the full additive import plan (fresh IDs, merge deduplication,
-/// copy suffixing, sort orders, validation, and skipped reasons) against `snapshot`.
+/// copy suffixing, sort orders, validation, and skipped reasons) against `snapshot`
+/// with all optional modules enabled.
 pub fn plan_import(
     input: &ImportPackInput,
     snapshot: &RecipientSnapshot,
     choices: &[WorkspaceImportChoice],
+) -> ImportPlan {
+    plan_import_with_modules(
+        input,
+        snapshot,
+        choices,
+        EnabledModules {
+            tasks: true,
+            automation: true,
+        },
+    )
+}
+
+/// Purely computes the full additive import plan while enforcing `enabled_modules`:
+/// scripts and environment variables are hard-skipped when `automation` is off,
+/// and tasks are hard-skipped when `tasks` is off, so disabled-module items are
+/// never scheduled for insertion into SQLite.
+pub fn plan_import_with_modules(
+    input: &ImportPackInput,
+    snapshot: &RecipientSnapshot,
+    choices: &[WorkspaceImportChoice],
+    enabled_modules: EnabledModules,
 ) -> ImportPlan {
     let mut plan = ImportPlan::default();
 
@@ -1039,6 +1062,15 @@ pub fn plan_import(
         let Some(target_ws_id) = ws_id_map.get(&s.workspace_id) else {
             continue;
         };
+        if !enabled_modules.automation {
+            plan.summary.scripts_skipped += 1;
+            plan.summary.skipped_items.push(SkippedImportItem {
+                kind: "script".to_string(),
+                title: display_title(&s.title, "<untitled script>"),
+                reason: "Automation & Developer Tools module is off".to_string(),
+            });
+            continue;
+        }
         match validate_pack_script(s) {
             Ok((title, script_type)) => {
                 let dedupe_key = (
@@ -1100,6 +1132,15 @@ pub fn plan_import(
         let Some(target_ws_id) = ws_id_map.get(&t.workspace_id) else {
             continue;
         };
+        if !enabled_modules.tasks {
+            plan.summary.tasks_skipped += 1;
+            plan.summary.skipped_items.push(SkippedImportItem {
+                kind: "task".to_string(),
+                title: display_title(&t.title, "<untitled task>"),
+                reason: "Tasks module is off".to_string(),
+            });
+            continue;
+        }
         match validate_pack_task(t) {
             Ok(title) => {
                 if !seen_tasks.insert((target_ws_id.clone(), title.to_lowercase())) {
@@ -1139,6 +1180,15 @@ pub fn plan_import(
         let Some(target_ws_id) = ws_id_map.get(&e.workspace_id) else {
             continue;
         };
+        if !enabled_modules.automation {
+            plan.summary.env_vars_skipped += 1;
+            plan.summary.skipped_items.push(SkippedImportItem {
+                kind: "envVar".to_string(),
+                title: display_title(&e.env_key, "<empty variable>"),
+                reason: "Automation & Developer Tools module is off".to_string(),
+            });
+            continue;
+        }
         match validate_pack_env_var(e) {
             Ok(key) => {
                 if !seen_env_keys.insert((target_ws_id.clone(), key.clone())) {

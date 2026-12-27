@@ -104,6 +104,8 @@ const SAMPLE_SUMMARY: PackImportSummary = {
   firstWorkspaceId: "minted-ws-1",
 };
 
+const ALL_MODULES_ON = { tasks: true, automation: true } as const;
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -115,6 +117,7 @@ describe("ImportPackDialog", () => {
         fileName="guitar.orionpack"
         fileText='{"orionExport":"workspace-pack"}'
         preview={READY_PREVIEW}
+        enabledModules={ALL_MODULES_ON}
         onCancel={vi.fn()}
         onCompleted={vi.fn()}
         onError={vi.fn()}
@@ -363,5 +366,135 @@ describe("ImportPackDialog", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(importWorkspacePack).not.toHaveBeenCalled();
+  });
+
+  it("shows a calm skipped-module notice without an inline toggle when Automation is OFF", () => {
+    render(
+      <ImportPackDialog
+        fileName="guitar.orionpack"
+        fileText="RAW_PACK_TEXT"
+        preview={READY_PREVIEW}
+        enabledModules={{ tasks: true, automation: false }}
+        onCancel={vi.fn()}
+        onCompleted={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const notice = screen.getByRole("status", {
+      name: /Disabled modules notice/i,
+    });
+    expect(notice).toHaveTextContent(/2 scripts/i);
+    expect(notice).toHaveTextContent(/2 environment variables/i);
+    expect(notice).toHaveTextContent(/Automation & Developer Tools/i);
+    expect(notice).toHaveTextContent(/Settings → Modules/i);
+    expect(notice).toHaveTextContent(/re-import/i);
+
+    // Must not show the "imported scripts never run automatically" caution banner
+    // nor any inline toggle/button to enable the disabled module.
+    expect(
+      screen.queryByText(/Imported scripts never run automatically/i)
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /enable/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it("updates disabled-module notices when Tasks is OFF and when workspaces are deselected", () => {
+    render(
+      <ImportPackDialog
+        fileName="guitar.orionpack"
+        fileText="RAW_PACK_TEXT"
+        preview={READY_PREVIEW}
+        enabledModules={{ tasks: false, automation: false }}
+        onCancel={vi.fn()}
+        onCompleted={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const notice = screen.getByRole("status", {
+      name: /Disabled modules notice/i,
+    });
+    expect(notice).toHaveTextContent(/2 scripts and 2 environment variables/i);
+    expect(notice).toHaveTextContent(/1 task will be skipped because Tasks is off/i);
+    expect(notice).toHaveTextContent(/Settings → Modules/i);
+
+    // Deselecting Learn Guitar removes the only workspace carrying disabled-module items.
+    fireEvent.click(screen.getByLabelText("Learn Guitar"));
+    expect(
+      screen.queryByRole("status", { name: /Disabled modules notice/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders accurate zero-added skipped summary after importing with Automation OFF", async () => {
+    importWorkspacePack.mockResolvedValueOnce({
+      workspacesAdded: 1,
+      workspacesMerged: 0,
+      workspacesSkipped: 0,
+      resourcesAdded: 3,
+      resourcesSkipped: 0,
+      scriptsAdded: 0,
+      scriptsSkipped: 2,
+      tasksAdded: 1,
+      tasksSkipped: 0,
+      envVarsAdded: 0,
+      envVarsSkipped: 2,
+      envVarsNeedingValues: 0,
+      skippedItems: [
+        {
+          kind: "script",
+          title: "Metronome",
+          reason: "Automation & Developer Tools module is off",
+        },
+        {
+          kind: "script",
+          title: "Mac Sync",
+          reason: "Automation & Developer Tools module is off",
+        },
+        {
+          kind: "envVar",
+          title: "SPOTIFY_TOKEN",
+          reason: "Automation & Developer Tools module is off",
+        },
+        {
+          kind: "envVar",
+          title: "TUNER_KEY",
+          reason: "Automation & Developer Tools module is off",
+        },
+      ],
+      unrunnableScripts: [],
+      unrunnableCount: 0,
+      unrunnableTypes: [],
+      firstWorkspaceId: "minted-ws-1",
+    });
+
+    render(
+      <ImportPackDialog
+        fileName="guitar.orionpack"
+        fileText="RAW_PACK_TEXT"
+        preview={READY_PREVIEW}
+        enabledModules={{ tasks: true, automation: false }}
+        onCancel={vi.fn()}
+        onCompleted={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Import/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Import complete/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Scripts: 0 added, 2 skipped/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Variables: 0 added, 2 skipped/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Tasks: 1 added/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Automation & Developer Tools module is off/i).length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.queryByText(/variables need values/i)
+    ).not.toBeInTheDocument();
   });
 });

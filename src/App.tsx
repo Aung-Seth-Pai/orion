@@ -549,13 +549,11 @@ function MainShell() {
         </div>
       </main>
 
-      {/* COMPROMISE(038): ShareExportDialog does not yet hide/force-off
-          disabled modules; resolved in
-          issues/041-module-aware-share-export-safe-pack-import-and-fixtures.md. */}
       {shareWorkspaceId && (
         <ShareExportDialog
           workspaces={workspaces}
           initialWorkspaceId={shareWorkspaceId}
+          enabledModules={modules}
           onCancel={() => setShareWorkspaceId(null)}
           onError={setError}
           onExported={(filePath) => {
