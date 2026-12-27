@@ -14,12 +14,12 @@ See the PRD's **Implementation Decisions (Settings UI & Expectations)** and **Te
 
 ## Acceptance criteria
 
-- [ ] `General` Settings tab no longer renders `Default IDE Command` or `Custom Interpreters` (keeping Theme, Launch on System Startup, Default Browser, Pomodoro Duration, Global Search Shortcut, and Troubleshooting & Updates).
-- [ ] In `Settings → Modules`, enabling `Automation & Developer Tools` reveals `Default IDE Command` and `Custom Interpreters` (Python & Node.js paths) inline inside its module card; disabling it hides them without clearing stored `app_settings` values.
-- [ ] Moving the inputs preserves 500ms debounced saving, value trimming, immediate Enter flush without double-saving, unmount flush, and rollback on persistence error.
-- [ ] Settings characterization tests cover four-tab navigation, calm General tab, and inline Automation settings behavior inside `Modules` (and the commit message cites `E5` per `ralph/expectations.py`; `docs/expectations.md` is left untouched).
-- [ ] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
-- [ ] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(039)` in the code wherever it lives in code.
+- [x] `General` Settings tab no longer renders `Default IDE Command` or `Custom Interpreters` (keeping Theme, Launch on System Startup, Default Browser, Pomodoro Duration, Global Search Shortcut, and Troubleshooting & Updates).
+- [x] In `Settings → Modules`, enabling `Automation & Developer Tools` reveals `Default IDE Command` and `Custom Interpreters` (Python & Node.js paths) inline inside its module card; disabling it hides them without clearing stored `app_settings` values.
+- [x] Moving the inputs preserves 500ms debounced saving, value trimming, immediate Enter flush without double-saving, unmount flush, and rollback on persistence error.
+- [x] Settings characterization tests cover four-tab navigation, calm General tab, and inline Automation settings behavior inside `Modules` (and the commit message cites `E5` per `ralph/expectations.py`; `docs/expectations.md` is left untouched).
+- [x] `tsc`, `vitest`, `cargo test --lib`, and `cargo clippy -- -D warnings` all pass.
+- [x] Every compromise made in this issue is recorded in `issues/compromises.md`, and marked `COMPROMISE(039)` in the code wherever it lives in code.
 
 ## Compromises allowed
 
@@ -29,7 +29,7 @@ If you make any compromise, planned or not, record it in `issues/compromises.md`
 
 ## Compromises to resolve
 
-- [ ] [skipped] `Default IDE Command` and `Custom Interpreters` remain on the `General` Settings tab temporarily instead of living inside the `Automation & Developer Tools` module card (and `docs/expectations.md` E5 is not updated yet) → relocated into the `Automation & Developer Tools` card in `Modules` and E5 updated (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
+- [x] [skipped] `Default IDE Command` and `Custom Interpreters` remain on the `General` Settings tab temporarily instead of living inside the `Automation & Developer Tools` module card (and `docs/expectations.md` E5 is not updated yet) → relocated into the `Automation & Developer Tools` card in `Modules` and E5 updated (from `issues/038-modular-workspace-foundation-and-modules-tab.md`)
 
 Before starting, check `issues/compromises.md` for open entries owned by this issue, including any added while earlier issues were implemented, and search the code for their `COMPROMISE(` markers. This issue isn't done until each one is resolved: replaced with the intended design, or kept by an explicit user decision. Then its markers are removed and its register entry is updated.
 

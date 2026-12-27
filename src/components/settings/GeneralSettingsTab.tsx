@@ -16,15 +16,11 @@ import {
 } from "../../utils/platform";
 import ShortcutInput from "../ShortcutInput";
 import ThemePicker from "../ThemePicker";
-import { DebouncedPathInput, Toggle } from "./SettingsControls";
+import { Toggle } from "./SettingsControls";
 
 const LAUNCH_ON_STARTUP_KEY = "launch_on_startup";
-const DEFAULT_IDE_KEY = "default_ide";
-const PYTHON_PATH_KEY = "python_path";
-const NODE_PATH_KEY = "node_path";
 const POMODORO_MINUTES_KEY = "pomodoro_minutes";
 const SPOTLIGHT_SHORTCUT_KEY = "spotlight_shortcut";
-const DEFAULT_IDE_FALLBACK = "code";
 const DEFAULT_POMODORO_MINUTES = 25;
 
 interface GeneralSettingsTabProps {
@@ -40,9 +36,6 @@ export default function GeneralSettingsTab({
   );
   const [startWithWindows, setStartWithWindows] = useState(false);
   const [defaultBrowser, setDefaultBrowser] = useState("system");
-  const [ideCommand, setIdeCommand] = useState(DEFAULT_IDE_FALLBACK);
-  const [pythonPath, setPythonPath] = useState("");
-  const [nodePath, setNodePath] = useState("");
   const [pomodoroDraft, setPomodoroDraft] = useState(
     String(DEFAULT_POMODORO_MINUTES)
   );
@@ -60,10 +53,6 @@ export default function GeneralSettingsTab({
         setDefaultBrowser(
           normalizeDefaultBrowser(s[DEFAULT_BROWSER_SETTING_KEY])
         );
-
-        setIdeCommand(s[DEFAULT_IDE_KEY]?.trim() || DEFAULT_IDE_FALLBACK);
-        setPythonPath(s[PYTHON_PATH_KEY]?.trim() ?? "");
-        setNodePath(s[NODE_PATH_KEY]?.trim() ?? "");
 
         const parsed = Number.parseInt(s[POMODORO_MINUTES_KEY] ?? "", 10);
         const minutes =
@@ -99,20 +88,6 @@ export default function GeneralSettingsTab({
       setSpotlightShortcutState(accelerator);
     },
     [onError]
-  );
-
-  const persistIde = useCallback(
-    (value: string) =>
-      updateSetting(DEFAULT_IDE_KEY, value || DEFAULT_IDE_FALLBACK),
-    []
-  );
-  const persistPythonPath = useCallback(
-    (value: string) => updateSetting(PYTHON_PATH_KEY, value),
-    []
-  );
-  const persistNodePath = useCallback(
-    (value: string) => updateSetting(NODE_PATH_KEY, value),
-    []
   );
 
   const persistPomodoro = useCallback(
@@ -245,57 +220,6 @@ export default function GeneralSettingsTab({
             </option>
           ))}
         </select>
-      </div>
-
-      {/* COMPROMISE(038): Default IDE Command and Custom Interpreters remain on
-          General temporarily and relocate into the Automation & Developer Tools
-          module card in issues/039-relocate-automation-settings-and-update-e5.md. */}
-      <div className="rounded-lg border border-rule bg-surface/70 p-4">
-        <DebouncedPathInput
-          id="default-ide"
-          label="Default IDE Command"
-          description="Used by the folder quick-launch button. Enter a command on your PATH (e.g. code, cursor, subl) or the full path to an executable."
-          initial={ideCommand}
-          persist={persistIde}
-          onPersistError={onError}
-          disabled={!settingsLoaded}
-        />
-      </div>
-
-      <div className="rounded-lg border border-rule bg-surface/70 p-4">
-        <p className="text-[13px] font-medium text-ink">Custom Interpreters</p>
-        <p className="mt-0.5 mb-3 text-xs leading-relaxed text-ink-faint">
-          Point script execution at specific executables — for example a virtual
-          environment's Python. Leave blank to use the system default.
-        </p>
-        <div className="space-y-4">
-          <DebouncedPathInput
-            id="python-path"
-            label="Python Executable Path"
-            initial={pythonPath}
-            placeholder={
-              platform().os === "macos"
-                ? "/opt/homebrew/bin/python3"
-                : "C:\\venvs\\main\\Scripts\\python.exe"
-            }
-            persist={persistPythonPath}
-            onPersistError={onError}
-            disabled={!settingsLoaded}
-          />
-          <DebouncedPathInput
-            id="node-path"
-            label="Node.js Executable Path"
-            initial={nodePath}
-            placeholder={
-              platform().os === "macos"
-                ? "/opt/homebrew/bin/node"
-                : "D:\\tools\\node\\node.exe"
-            }
-            persist={persistNodePath}
-            onPersistError={onError}
-            disabled={!settingsLoaded}
-          />
-        </div>
       </div>
 
       <div className="rounded-lg border border-rule bg-surface/70 p-4">

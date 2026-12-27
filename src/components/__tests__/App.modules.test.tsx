@@ -147,8 +147,11 @@ describe("App end-to-end Settings → Modules to Workspace UI flow", () => {
     // Open Settings → Modules, enable Automation and disable Tasks.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     await waitFor(() => {
-      expect(screen.getByLabelText("Default IDE Command")).toBeEnabled();
+      expect(screen.getByLabelText("Pomodoro Duration (minutes)")).toBeEnabled();
     });
+    expect(
+      screen.queryByLabelText("Default IDE Command")
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Modules" }));
 
     const automationSwitch = await screen.findByRole("switch", {
@@ -160,6 +163,7 @@ describe("App end-to-end Settings → Modules to Workspace UI flow", () => {
     await waitFor(() => {
       expect(settings["module.automation.enabled"]).toBe("true");
     });
+    expect(await screen.findByLabelText("Default IDE Command")).toBeEnabled();
 
     fireEvent.click(tasksSwitch);
     await waitFor(() => {
