@@ -116,14 +116,21 @@ export function DebouncedPathInput({
 export interface ToggleProps {
   checked: boolean;
   disabled?: boolean;
+  ariaLabel?: string;
   onChange: (value: boolean) => void;
 }
 
-export function Toggle({ checked, disabled, onChange }: ToggleProps) {
+export function Toggle({
+  checked,
+  disabled,
+  ariaLabel,
+  onChange,
+}: ToggleProps) {
   return (
     <button
       role="switch"
       aria-checked={checked}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={`relative h-5 w-10 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${

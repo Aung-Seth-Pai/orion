@@ -269,6 +269,8 @@ pub fn open_at_path(db_path: &Path) -> Result<Connection, Box<dyn std::error::Er
         .map_err(|e| format!("failed to set busy timeout: {e}"))?;
 
     init_schema(&conn)?;
+    crate::modules::ensure_module_defaults(&conn)
+        .map_err(|e| format!("failed to initialize module defaults: {e}"))?;
     Ok(conn)
 }
 

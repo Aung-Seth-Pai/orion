@@ -11,6 +11,8 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod models;
+/// Optional workspace module registry, query helpers, and upgrade-safe defaults.
+pub mod modules;
 /// Pure path portability rules for `.orionpack` export and cross-OS unlinked
 /// resource detection.
 pub mod path_portability;

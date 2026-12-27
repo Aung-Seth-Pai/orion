@@ -1,19 +1,25 @@
 import { useState } from "react";
 import type { Workspace } from "../types";
+import type { ModuleId, ModuleState } from "../utils/modules";
 import AiSearchSettingsTab from "./settings/AiSearchSettingsTab";
 import DataSettingsTab from "./settings/DataSettingsTab";
 import GeneralSettingsTab from "./settings/GeneralSettingsTab";
+import ModulesSettingsTab from "./settings/ModulesSettingsTab";
 
 interface SettingsViewProps {
   onError: (message: string | null) => void;
   onDataReplaced: () => void;
   onPackImported?: (firstWorkspaceId: string | null) => void;
   workspaces?: Workspace[];
+  modules?: ModuleState;
+  modulesLoaded?: boolean;
+  onToggleModule?: (id: ModuleId, enabled: boolean) => Promise<boolean> | void;
 }
 
-const TABS = ["general", "ai", "data"] as const;
+const TABS = ["general", "modules", "ai", "data"] as const;
 const TAB_LABELS: Record<(typeof TABS)[number], string> = {
   general: "General",
+  modules: "Modules",
   ai: "AI Search",
   data: "Data",
 };
@@ -23,6 +29,9 @@ export default function SettingsView({
   onDataReplaced,
   onPackImported,
   workspaces = [],
+  modules,
+  modulesLoaded,
+  onToggleModule,
 }: SettingsViewProps) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("general");
 
@@ -50,6 +59,14 @@ export default function SettingsView({
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
         <div className="max-w-xl">
           {tab === "general" && <GeneralSettingsTab onError={onError} />}
+          {tab === "modules" && (
+            <ModulesSettingsTab
+              onError={onError}
+              modules={modules}
+              modulesLoaded={modulesLoaded}
+              onToggleModule={onToggleModule}
+            />
+          )}
           {tab === "ai" && <AiSearchSettingsTab onError={onError} />}
           {tab === "data" && (
             <DataSettingsTab

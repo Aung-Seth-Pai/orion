@@ -553,3 +553,111 @@ describe("ResourcesPanel unlinked local items and native relinking", () => {
     expect(within(row).getByText("C:\\Users\\bob\\Docs\\Specs.pdf")).toBeInTheDocument();
   });
 });
+
+describe("ResourcesPanel dynamic module visibility", () => {
+  const FOLDER_RESOURCE: Resource = {
+    id: "res-folder-1",
+    workspaceId: WORKSPACE.id,
+    type: "folder",
+    title: "Project Repo",
+    targetPath: "C:\\Projects\\orion",
+    preferredApp: "default",
+    profileName: null,
+    sortOrder: 0,
+    createdAt: "2026-12-01T00:00:00Z",
+  };
+
+  it("hides ScriptsSection and folder IDE/Terminal buttons by default when Automation is OFF while keeping Tasks, Resources, and Focus Timer", async () => {
+    getResources.mockResolvedValue([FOLDER_RESOURCE]);
+
+    render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        enabledModules={{ tasks: true, automation: false }}
+      />
+    );
+
+    const folderRow = (await screen.findByText("Project Repo")).closest("li")!;
+    expect(within(folderRow).getByRole("button", { name: /^Open$/i })).toBeEnabled();
+    expect(
+      within(folderRow).queryByRole("button", { name: /Open in custom IDE/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(folderRow).queryByRole("button", { name: /Open in Windows Terminal/i })
+    ).not.toBeInTheDocument();
+
+    // Tasks section and Focus Timer remain visible; Scripts section is hidden.
+    expect(screen.getByRole("heading", { name: "Tasks" })).toBeInTheDocument();
+    expect(screen.getByTitle("Start stopwatch")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: /Automation Scripts/i })
+    ).not.toBeInTheDocument();
+    expect(getScripts).not.toHaveBeenCalled();
+  });
+
+  it("reveals ScriptsSection and folder IDE/Terminal buttons when Automation is ON", async () => {
+    getResources.mockResolvedValue([FOLDER_RESOURCE]);
+
+    render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        enabledModules={{ tasks: true, automation: true }}
+      />
+    );
+
+    const folderRow = (await screen.findByText("Project Repo")).closest("li")!;
+    expect(
+      within(folderRow).getByRole("button", { name: /Open in custom IDE/i })
+    ).toBeEnabled();
+    expect(
+      within(folderRow).getByRole("button", { name: /Open in Windows Terminal/i })
+    ).toBeEnabled();
+    expect(within(folderRow).getByRole("button", { name: /^Open$/i })).toBeEnabled();
+
+    expect(
+      screen.getByRole("heading", { name: /Automation Scripts/i })
+    ).toBeInTheDocument();
+    await waitFor(() => expect(getScripts).toHaveBeenCalled());
+  });
+
+  it("hides TasksSection when Tasks module is OFF and restores it when turned back ON", async () => {
+    getResources.mockResolvedValue([FOLDER_RESOURCE]);
+
+    const { rerender } = render(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        enabledModules={{ tasks: false, automation: false }}
+      />
+    );
+
+    await screen.findByText("Project Repo");
+    expect(
+      screen.queryByRole("heading", { name: "Tasks" })
+    ).not.toBeInTheDocument();
+    expect(getTasks).not.toHaveBeenCalled();
+    // Focus Timer stays always-on Core.
+    expect(screen.getByTitle("Start stopwatch")).toBeInTheDocument();
+
+    // Toggling Tasks back ON restores TasksSection.
+    rerender(
+      <ResourcesPanel
+        workspace={WORKSPACE}
+        onError={vi.fn()}
+        timer={TIMER}
+        onJumpToWorkspace={vi.fn()}
+        enabledModules={{ tasks: true, automation: false }}
+      />
+    );
+    expect(screen.getByRole("heading", { name: "Tasks" })).toBeInTheDocument();
+    await waitFor(() => expect(getTasks).toHaveBeenCalled());
+  });
+});

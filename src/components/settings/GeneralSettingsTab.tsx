@@ -247,6 +247,9 @@ export default function GeneralSettingsTab({
         </select>
       </div>
 
+      {/* COMPROMISE(038): Default IDE Command and Custom Interpreters remain on
+          General temporarily and relocate into the Automation & Developer Tools
+          module card in issues/039-relocate-automation-settings-and-update-e5.md. */}
       <div className="rounded-lg border border-rule bg-surface/70 p-4">
         <DebouncedPathInput
           id="default-ide"
