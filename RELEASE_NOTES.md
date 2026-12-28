@@ -1,20 +1,20 @@
-Orion v0.7.0 — Shareable workspace packs, global default browser, and Spotlight quick-open.
+Orion v0.8.0 — Modular workspace architecture and a calmer default UX.
 
-Install over your existing copy. Your data, workspaces, resources, scripts, and timers are untouched.
+Install over your existing copy. Your data, workspaces, resources, tasks, scripts, environment variables, and timers are untouched. Existing users with scripts, environment variables, or custom IDE/interpreter settings automatically keep **Automation & Developer Tools** enabled on upgrade.
 
-## Shareable workspace packs (`.orionpack`)
+## Modular workspace architecture (`Settings → Modules`)
 
-- **Export privacy-safe packs:** Share one or more workspaces from the workspace header or **Settings → Data → Share Workspaces**. Secret environment variable values, timer logs, global scripts, and browser profiles are never included; local paths default to portable stubs, scripts are scanned for accidental home paths or secret values before export, and optional AES-256-GCM password encryption is built in.
-- **Additive import with duplicate handling:** Use **Import shared pack…** to preview workspaces and scripts before importing, then choose **Merge missing items**, **Import as copy**, or **Skip** per duplicate workspace (or **Apply to all duplicates**). Full personal backups can also be imported additively.
-- **Unlinked local items:** Portable stubs and cross-OS local paths appear dimmed with an **Unlinked** badge and a one-click **Link local path…** picker; Spotlight routes unlinked items to their owning workspace.
-- **Clearer Personal Backup separation:** **Settings → Data** now separates **Personal Backup** (**Restore backup…**) from **Share Workspaces** (**Import shared pack…**), and destructive Restore refuses `.orionpack` files without touching your data.
+- **Calm by default, powerful when you want it:** Workspaces, Resources (links and folders), and Focus Timer stay always-on Core. **Tasks** (ON by default) and **Automation & Developer Tools** (OFF by default on fresh installs) are now toggleable in the new **Settings → Modules** tab.
+- **Full developer surface in one switch:** When **Automation & Developer Tools** is off, workspace and global scripts, Environment Variables, folder IDE/Terminal quick-launch buttons (leaving a clean **Open** button), and IDE/Interpreter settings stay out of sight. Turn it on anytime to bring everything back — toggling a module off never deletes your saved data or semantic index.
+- **Cleaner General Settings:** **Default IDE Command** and **Custom Interpreters** (Python & Node.js paths) now live inline inside the **Automation & Developer Tools** module card when enabled, keeping **Settings → General** focused on everyday preferences.
 
-## Global Default Browser
+## Safe, module-aware `.orionpack` sharing
 
-- Set your preferred browser once in **Settings → General → Default Browser**. Every web link set to `Default` follows it automatically while `file://` links continue opening in your OS handler.
-- If the configured global browser is not installed, Orion falls back to your OS default browser and shows a one-time notice pointing to **Settings → General**.
+- **Export only what you use:** **Share workspaces as a pack** only shows Include options for enabled modules (hiding Scripts/Env var keys when Automation is off, Tasks when Tasks is off, and the Include section when both are off), never silently exports disabled-module data, and skips script secret scanning when Automation is off.
+- **Hard-skip disabled modules on import:** Importing a `.orionpack` when **Automation & Developer Tools** or **Tasks** is off hard-skips those items in the backend (never writing scripts, env keys, or tasks into SQLite) and shows a calm informational notice pointing to **Settings → Modules**.
+- **Forward & backward compatibility:** `.orionpack` (`packVersion: 1`) continues importing v0.7 packs cleanly and ignores unknown optional fields from future Orion modules.
 
-## Spotlight quick-open & Env Vars polish
+## Module-aware Spotlight & Personal Backups
 
-- **Spotlight quick-open:** Pressing **Enter** in an empty Spotlight search restores and focuses the main Orion window from tray-hidden, minimized, or background states.
-- **Env Vars one-click edit & masked input:** Clicking any variable row populates `NAME` and focuses a masked-by-default `value` input (with its own Show/Hide toggle) without revealing or copying stored secrets.
+- **Live Spotlight sync:** When **Automation & Developer Tools** is off, Spotlight omits `scripts` from its placeholder and `/script` from filter hints, excludes scripts from keyword and `/ai` semantic search without deleting embeddings, and returns an inert **Settings → Modules** notice on explicit `/script` queries. Toggling a module syncs Spotlight live across windows without restarting.
+- **Complete Personal Backups:** Personal Backups (`.json`) continue backing up and restoring every table (including `app_settings` and module choices) even when modules are off. Restoring an older v0.7 backup automatically detects and enables **Automation & Developer Tools** if developer data is present.
