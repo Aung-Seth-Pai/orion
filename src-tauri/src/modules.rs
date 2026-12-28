@@ -142,14 +142,10 @@ pub fn has_automation_data(conn: &Connection) -> rusqlite::Result<bool> {
             |row| row.get(0),
         )
         .optional()?;
-    if default_ide.is_some_and(|v| {
+    Ok(default_ide.is_some_and(|v| {
         let trimmed = v.trim();
         !trimmed.is_empty() && trimmed != DEFAULT_IDE_FALLBACK
-    }) {
-        return Ok(true);
-    }
-
-    Ok(false)
+    }))
 }
 
 /// Persists default module states in `app_settings` for any module key that is
