@@ -878,6 +878,20 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
         self.assertIn("needs.preflight.result == 'success'", prepare_if)
         self.assertIn("needs.verify.result == 'skipped'", prepare_if)
 
+        for job_name, flag in (
+            ("release-windows", "run_windows"),
+            ("release-macos", "run_macos"),
+        ):
+            stage4_if = str(self.jobs[job_name].get("if", ""))
+            self.assertIn(
+                "always()",
+                stage4_if,
+                f"{job_name} must include always() so skipped verify does not transitively skip Stage 4",
+            )
+            self.assertIn("needs.preflight.result == 'success'", stage4_if)
+            self.assertIn("needs.prepare-release.result == 'success'", stage4_if)
+            self.assertIn(f"needs.preflight.outputs.{flag} == 'true'", stage4_if)
+
         steps = prepare.get("steps", [])
         checkout = steps[0]
         self.assertTrue(str(checkout.get("uses", "")).startswith("actions/checkout@"))

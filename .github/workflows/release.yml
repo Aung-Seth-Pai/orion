@@ -439,7 +439,7 @@ jobs:
 
   release-windows:
     needs: [preflight, prepare-release]
-    if: needs.preflight.outputs.run_windows == 'true'
+    if: ${{ always() && needs.preflight.result == 'success' && needs.prepare-release.result == 'success' && needs.preflight.outputs.run_windows == 'true' }}
     name: Release Windows (x86_64-pc-windows-msvc)
     runs-on: windows-latest
     environment: release
@@ -562,7 +562,7 @@ jobs:
 
   release-macos:
     needs: [preflight, prepare-release]
-    if: needs.preflight.outputs.run_macos == 'true'
+    if: ${{ always() && needs.preflight.result == 'success' && needs.prepare-release.result == 'success' && needs.preflight.outputs.run_macos == 'true' }}
     name: Release macOS (aarch64-apple-darwin)
     runs-on: macos-15
     environment: release
