@@ -869,6 +869,14 @@ class TestReleaseWorkflowContracts(unittest.TestCase):
         prepare = self.jobs["prepare-release"]
         self.assertEqual(prepare.get("runs-on"), "ubuntu-latest")
         self.assertIn("release_id", prepare.get("outputs", {}))
+        prepare_if = str(prepare.get("if", ""))
+        self.assertIn(
+            "always()",
+            prepare_if,
+            "prepare-release must include always() so it still runs when verify is skipped",
+        )
+        self.assertIn("needs.preflight.result == 'success'", prepare_if)
+        self.assertIn("needs.verify.result == 'skipped'", prepare_if)
 
         steps = prepare.get("steps", [])
         checkout = steps[0]

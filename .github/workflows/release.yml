@@ -298,7 +298,7 @@ jobs:
 
   prepare-release:
     needs: [preflight, verify]
-    if: ${{ needs.preflight.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    if: ${{ always() && needs.preflight.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     name: Prepare Release
     runs-on: ubuntu-latest
     environment: release
